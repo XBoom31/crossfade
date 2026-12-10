@@ -2,6 +2,19 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.7.6 - 2026-12-11
+
+### New
+
+- **Immersive lyrics visual overhaul** (PR #8): redesigned stage and backdrop,
+  glass HUD, reworked lyric spacing and click-to-seek on the full-screen view.
+- Un-sung lyrics stay neutral until the karaoke sweep reaches them, so the
+  upcoming text no longer looks pre-highlighted.
+
+### Fixes
+
+- MPRIS reports the Crossfade identity and spec-correct album art.
+
 ## 0.7.5 - 2026-12-10
 
 ### New
