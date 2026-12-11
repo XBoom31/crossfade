@@ -2,6 +2,40 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.7.7 - 2026-12-11
+
+### New
+
+- **Second native resolver: WEB_REMIX + Deno/EJS.** When YouTube refuses the
+  JS-free `VISIONOS` client, the native backend now fetches a `WEB_REMIX`
+  player response and solves its `sig`/`n` challenges with the bundled Deno
+  runtime and a vendored `yt-dlp-ejs` solver. Fallback order is
+  VISIONOS → Deno/EJS → Python, and the Deno path keeps yt-dlp out of the hot
+  path.
+- **Resolver benchmark** in Settings → Native backend: live attempts, success
+  rate, average and last timing per resolver, plus on-demand benchmark buttons
+  for VISIONOS, Deno/EJS and Python on the current track.
+- **Rate-limit cooldowns.** A bot-check or HTTP 429 puts the affected resolver
+  on a two-minute cooldown, pauses background prefetch, and shows one
+  "YouTube is limiting playback" toast per incident instead of hammering the
+  network until the block gets worse.
+
+### Fixes
+
+- yt-dlp now uses the signed-in session from `browser.json` (exported to a
+  cookie file) instead of the browser profile, which fixed "Sign in to confirm
+  you're not a bot" for uncached tracks.
+- Bot checks, age gates and SABR-only replies are reported as "track
+  unavailable" instead of a misleading sign-in problem.
+- Updated `yt-dlp` to 2026.12.6 and `yt-dlp-ejs` to 0.9.0; the installer now
+  upgrades pinned packages instead of keeping an old solver.
+- Prefetch uses two workers and smaller batches, waits between rounds, skips
+  the track that is already playing, and no longer triggers extra resolves.
+- The Python backend is warm by default, removing the ~10 s one-shot start per
+  uncached track.
+- Native resolution sends account cookies and falls back to the home page when
+  the watch page is rate-limited.
+
 ## 0.7.6 - 2026-12-11
 
 ### New

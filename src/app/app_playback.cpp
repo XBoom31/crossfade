@@ -229,6 +229,8 @@ void resolve_audio(const std::string &video_id, const std::string &video_url,
             const bool user_facing = g_state.pending_manual_play.load();
             req.path = fresh ? fetch_stream_url_fresh(video_id)
                              : fetch_stream_url(video_id);
+            if (!req.path.empty() && fetch_used_native_fallback())
+                ui_notify_fallback_resolver();
             if (req.path.empty())
             {
                 // The backend couldn't resolve a URL. Tell the user why when
@@ -266,6 +268,11 @@ void prefetch_urls_for(const std::vector<Track> &tracks, size_t count,
             break;
         if (t.id.empty() || is_local_track_id(t.id) ||
             !find_cached_audio_path(t.id).empty())
+            continue;
+        // Never warm the track that is already playing/pending: that was a
+        // duplicate extraction right after a play, and every unnecessary
+        // resolve adds to YouTube's rate-limit score.
+        if (t.id == g_state.current_track_id || t.id == g_state.pending_video_id)
             continue;
         {
             std::lock_guard<std::mutex> lock(g_prefetch_mutex);
@@ -392,6 +399,8 @@ void prefetch_hovered_track(const std::string &video_id)
 {
     if (video_id.empty() || power::low_power() || is_local_track_id(video_id))
         return;
+    if (video_id == g_state.current_track_id || video_id == g_state.pending_video_id)
+        return;
     if (!find_cached_audio_path(video_id).empty())
         return;
     if (prefetch_url_ready(video_id))
@@ -453,6 +462,8 @@ void prefetch_urls_for_serial(const std::vector<Track> &tracks, size_t count,
             break;
         if (t.id.empty() || is_local_track_id(t.id) ||
             !find_cached_audio_path(t.id).empty())
+            continue;
+        if (t.id == g_state.current_track_id || t.id == g_state.pending_video_id)
             continue;
         ids.push_back(t.id);
     }

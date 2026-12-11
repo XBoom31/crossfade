@@ -102,6 +102,22 @@ void ui_notify(UiNotifyType type, const std::string &title, const std::string &m
         g_toasts.erase(g_toasts.begin());
 }
 
+// Explain that a stream came from the fallback resolver. The native resolver
+// is refused for licensed music, so without this the app silently switches
+// engines; once per ten minutes is enough to make the state visible.
+void ui_notify_fallback_resolver()
+{
+    static double s_last = -1e9;
+    const double now = notify_now();
+    if (now - s_last < 600.0)
+        return;
+    s_last = now;
+    ui_notify(UiNotifyType::Info, "Using fallback resolver",
+              "YouTube refused the native stream resolver for this track, so "
+              "the yt-dlp worker is handling playback.",
+              8.0f);
+}
+
 void ui_notify_backend_error(const BackendError &err)
 {
     // Guest mode has explicit sign-in prompts in the tabs; do not toast every
@@ -118,6 +134,12 @@ void ui_notify_backend_error(const BackendError &err)
     static std::string s_last_msg;
     static double s_last_time = -1e9;
     const double now = notify_now();
+
+    // YouTube-side throttling/refusals repeat for every track in the queue.
+    // One explanatory toast per incident is enough; a reminder is fine after
+    // ten minutes if it is still happening.
+    static double s_last_block_notice = -1e9;
+    const bool block_notice_due = now - s_last_block_notice > 600.0;
 
     // Every failed backend command re-reports the same root error; only
     // surface it again if it went away or changed.
@@ -148,6 +170,24 @@ void ui_notify_backend_error(const BackendError &err)
     case BackendErrKind::Backend:
         ui_notify(UiNotifyType::Error, "Backend not running", detail, 0.0f,
                   "Open settings");
+        break;
+    case BackendErrKind::Blocked:
+        if (!block_notice_due)
+            break;
+        s_last_block_notice = now;
+        ui_notify(UiNotifyType::Warning, "YouTube is refusing playback",
+                  "This is usually temporary: wait a few minutes and retry, or "
+                  "sign in again from Settings.",
+                  10.0f);
+        break;
+    case BackendErrKind::RateLimit:
+        if (!block_notice_due)
+            break;
+        s_last_block_notice = now;
+        ui_notify(UiNotifyType::Warning, "YouTube is limiting playback",
+                  "YouTube is rate-limiting this network (HTTP 429). Wait a few "
+                  "minutes, or reconnect/VPN, then retry.",
+                  10.0f);
         break;
     default:
         ui_notify(UiNotifyType::Warning, "Backend error", detail, 8.0f);

@@ -173,6 +173,8 @@ enum class BackendErrKind
     Network,   // DNS, connection, timeout while reaching YouTube
     Backend,   // the backend process itself is dead / wedged / parse junk
     NotFound,  // the requested item genuinely doesn't exist
+    Blocked,   // YouTube refused this track (bot check, age gate, SABR-only)
+    RateLimit, // YouTube is throttling this network (HTTP 429 / sorry page)
 };
 // NB: NotFound is produced by Python's generic classifier only when the
 // message clearly says so; most "no data" cases are simply empty results.
@@ -580,6 +582,37 @@ std::string authoritative_thumbnail_url(const std::string &video_id,
                                         const std::string &fallback = "");
 // Resolve a direct streaming URL via the backend ("yt-dlp -g").
 std::string fetch_stream_url(const std::string &video_id);
+// True when the last foreground fetch_stream_url() on this thread could not use
+// the native resolver and fell back to the Python/yt-dlp path. Consumed by the
+// UI to explain the fallback once per incident.
+bool fetch_used_native_fallback();
+
+// ------------------ Resolver benchmark ------------------
+// Timings for the three stream resolvers, accumulated in-session. The settings
+// panel shows these so the fallback order can be chosen from real numbers.
+enum class ResolverPath
+{
+    Visionos = 0, // native VISIONOS (two HTTP requests, no JS)
+    Deno = 1,     // native WEB_REMIX + Deno/EJS signature solver
+    Python = 2,   // Python backend + yt-dlp
+};
+
+struct ResolverPathStats
+{
+    long long attempts = 0;
+    long long successes = 0;
+    long long total_ms = 0;
+    long long last_ms = 0;
+};
+
+ResolverPathStats resolver_stats(ResolverPath path);
+void resolver_stats_reset();
+
+// On-demand benchmark of one resolver for a track. Runs the resolver without
+// starting playback, updates the stats and fills ms/error. Safe to call from a
+// background task.
+bool benchmark_resolve(const std::string &video_id, ResolverPath path,
+                       long long &ms, std::string &error);
 
 // Native backend switch. The environment variable P100_BACKEND=python always
 // wins (useful for bug reports and CI); otherwise this runtime flag decides

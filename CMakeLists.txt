@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(crossfade VERSION 0.7.6 LANGUAGES C CXX)
+project(crossfade VERSION 0.7.7 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -276,6 +276,7 @@ install(DIRECTORY py/cf_backend
     DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/py
 )
 install(DIRECTORY assets/fonts DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/assets)
+install(DIRECTORY runtime/ejs DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/runtime)
 install(FILES assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/assets)
 install(PROGRAMS scripts/crossfade-login DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS scripts/crossfade-login-helper.py

@@ -25,5 +25,8 @@ if [ -n "$WHEELS" ] && [ -d "$WHEELS" ]; then
     "$VENV/bin/python" -m pip install --no-index --find-links "$WHEELS" -r "$REQ"
 else
     "$VENV/bin/python" -m pip install --upgrade pip
-    "$VENV/bin/python" -m pip install -r "$REQ"
+    # --upgrade matters: plain install leaves an old yt-dlp/yt-dlp-ejs in
+    # place, and those stop resolving YouTube music once the player JS
+    # challenge changes.
+    "$VENV/bin/python" -m pip install --upgrade -r "$REQ"
 fi

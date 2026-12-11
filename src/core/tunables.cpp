@@ -54,7 +54,7 @@ const std::vector<TunableDef> &build_defs()
         TUNE_I("playback.mpv_seek_ms", "Playback", "mpv seek wait",
                "How long to wait for a seek to settle, milliseconds.", 5000, 500, 20000),
         TUNE_I("playback.prefetch_batch", "Playback", "Prefetch batch",
-               "Stream URLs resolved per prefetch round.", 12, 1, 64),
+               "Stream URLs resolved per prefetch round.", 4, 1, 64),
         TUNE_I("prefetch.aggressive_count", "Playback", "Prefetch the world depth",
                "Stream URLs warmed for the visible list when aggressive prefetch "
                "is enabled.", 20, 0, 100),
@@ -62,7 +62,7 @@ const std::vector<TunableDef> &build_defs()
                "Stream URLs per background request in aggressive mode. Smaller "
                "batches leave room for lyrics between them.", 3, 1, 12),
         TUNE_I("playback.prefetch_serial_gap_ms", "Playback", "Prefetch gap",
-               "Pause between serial prefetch batches, milliseconds.", 120, 0, 2000),
+               "Pause between serial prefetch batches, milliseconds.", 1000, 0, 2000),
 
         // ---- Search ---------------------------------------------------
         TUNE("search.debounce_sec", "Search", "Search debounce",
@@ -82,9 +82,9 @@ const std::vector<TunableDef> &build_defs()
         TUNE_I("search.recent_max", "Search", "Recent searches",
                "Recent queries kept on the Home page.", 10, 0, 40),
         TUNE_I("search.prefetch_count", "Search", "Search prefetch",
-               "Stream URLs warmed after a search returns.", 10, 0, 50),
+               "Stream URLs warmed after a search returns.", 3, 0, 50),
         TUNE_I("home.prefetch_count", "Home", "Home prefetch",
-               "Stream URLs warmed after the Home feed loads.", 3, 0, 50),
+               "Stream URLs warmed after the Home feed loads.", 2, 0, 50),
         TUNE_I("home.retry_first_sec", "Home", "Home retry delay",
                "First automatic retry after the feed fails, seconds.", 10, 1, 300),
         TUNE_I("home.retry_next_sec", "Home", "Home retry interval",
@@ -94,7 +94,7 @@ const std::vector<TunableDef> &build_defs()
         TUNE_I("radio.max_seeds", "Radio", "Radio seeds",
                "Seed tracks fed into a generated radio station.", 8, 1, 40),
         TUNE_I("radio.prefetch_count", "Radio", "Radio prefetch",
-               "Stream URLs warmed for a new radio station.", 10, 0, 50),
+               "Stream URLs warmed for a new radio station.", 3, 0, 50),
         TUNE_I("radio.recency_days", "Radio", "Recency window",
                "Days of listening history used for radio seeds.", 30, 1, 3650),
         TUNE("radio.half_life_days", "Radio", "Recency half-life",

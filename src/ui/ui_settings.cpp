@@ -3077,18 +3077,18 @@ void draw_settings_panel(AppState &state)
 
     if (settings_toggle_row("##python_backend", "Python backend",
                             &state.settings.python_backend_enabled,
-                            "Run the Python helper processes (and their reader threads). "
-                            "Off by default: search, albums, artists, radio, lyrics, streams "
-                            "and library writes are answered natively in C++, with no Python "
-                            "process at all. Spotify import, video sync and Studio analysis "
-                            "still need it. Toggling restarts the backend."))
+                            "Keep the Python helper processes warm. They answer "
+                            "everything the native backend cannot, and stream resolving "
+                            "currently needs yt-dlp: a cold per-track start costs ~10 s, "
+                            "a warm worker resolves in the background so the next track "
+                            "is ready before it starts. Toggling restarts the backend."))
     {
         save = true;
         state.backend_restart_requested = true;
     }
     if (!state.settings.python_backend_enabled)
-        settings_help("Native backend only. Features that need Python are unavailable "
-                      "until this is turned back on.");
+        settings_help("Native backend only. Uncached tracks fall back to a one-off "
+                      "Python start per song (~10 s) instead of a warm worker.");
     settings_gap();
 
     const char *browsers[] = {"firefox", "chromium", "chrome", "brave", "edge", "librewolf"};

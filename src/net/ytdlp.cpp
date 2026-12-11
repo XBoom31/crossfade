@@ -4,6 +4,7 @@
 #include "backend/native/http.h"
 #include "tunables.h"
 #include "json_util.h"
+#include "json_value.h"
 #include "paths.h"
 #include "bans.h"
 #include "atomic_file.h"
@@ -316,6 +317,12 @@ std::string backend_error_user_message(const BackendError &err)
         return "You're signed out of YouTube Music. Sign in again from Settings.";
     case BackendErrKind::Network:
         return "No connection to YouTube Music. Check your internet and retry.";
+    case BackendErrKind::Blocked:
+        return "YouTube won't serve this track right now. Try again later, or "
+               "sign in again from Settings.";
+    case BackendErrKind::RateLimit:
+        return "YouTube is rate-limiting this network. Wait a few minutes and "
+               "retry.";
     case BackendErrKind::Backend:
         return "The backend process is not responding. Try restarting the app.";
     default:
@@ -364,12 +371,31 @@ static BackendErrKind parse_error_kind(const std::string &response)
         return BackendErrKind::Backend;
     if (k == "not_found")
         return BackendErrKind::NotFound;
+    if (k == "blocked")
+        return BackendErrKind::Blocked;
+    if (k == "rate_limit")
+        return BackendErrKind::RateLimit;
     // No kind field (older backend script): guess from the message so stale
     // scripts still produce useful UI.
     std::string lower;
     lower.reserve(response.size());
     for (char c : response)
         lower += (char)tolower((unsigned char)c);
+    // Network-level throttling: YouTube answers with 429 / google.com/sorry.
+    if (lower.find("http error 429") != std::string::npos ||
+        lower.find("too many requests") != std::string::npos ||
+        lower.find("429 too many") != std::string::npos ||
+        lower.find("google.com/sorry") != std::string::npos)
+        return BackendErrKind::RateLimit;
+    // A bot/age/SABR refusal mentions "sign in" but is not a session problem.
+    if (lower.find("not a bot") != std::string::npos ||
+        lower.find("confirm you") != std::string::npos ||
+        lower.find("requested format is not available") != std::string::npos ||
+        lower.find("only images are available") != std::string::npos ||
+        lower.find("age-restricted") != std::string::npos ||
+        lower.find("only available to music premium") != std::string::npos ||
+        lower.find("video unavailable") != std::string::npos)
+        return BackendErrKind::Blocked;
     if (lower.find("auth") != std::string::npos || lower.find("cookie") != std::string::npos ||
         lower.find("browser.json") != std::string::npos || lower.find("oauth") != std::string::npos ||
         lower.find("forbidden") != std::string::npos || lower.find("unauthorized") != std::string::npos ||
@@ -2321,6 +2347,69 @@ std::atomic<bool> g_downloads_dirty{false};
 
 static std::string cookie_arg()
 {
+    // The app's sign-in cookies (browser.json) are exported to a Netscape file
+    // for yt-dlp; the browser profile is often a different or signed-out
+    // session and now trips YouTube's bot check.
+    const std::string browser_json = p100_config_path("browser.json");
+    std::string header;
+    {
+        std::ifstream in(browser_json, std::ios::binary);
+        if (in)
+        {
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            header = json_get_string(ss.str(), "cookie");
+        }
+    }
+    if (!header.empty())
+    {
+        const std::string exported = p100_config_path("ytdlp-cookies.txt");
+        const std::string temp = exported + ".tmp";
+        const long long expire =
+            (long long)std::time(nullptr) + 30LL * 24 * 3600;
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (out)
+        {
+            out << "# Netscape HTTP Cookie File\n";
+            std::size_t pos = 0;
+            while (pos <= header.size())
+            {
+                const std::size_t end = header.find(';', pos);
+                std::string part = header.substr(
+                    pos, end == std::string::npos ? std::string::npos : end - pos);
+                const std::size_t eq = part.find('=');
+                if (eq != std::string::npos && eq > 0)
+                {
+                    std::string name = part.substr(0, eq);
+                    std::string value = part.substr(eq + 1);
+                    auto clean = [](std::string s) {
+                        s.erase(std::remove_if(s.begin(), s.end(),
+                                               [](char c) {
+                                                   return c == '\t' || c == '\r' ||
+                                                          c == '\n';
+                                               }),
+                                s.end());
+                        return s;
+                    };
+                    name = clean(name);
+                    value = clean(value);
+                    out << ".youtube.com\tTRUE\t/\tTRUE\t" << expire << '\t'
+                        << name << '\t' << value << '\n';
+                    out << ".google.com\tTRUE\t/\tTRUE\t" << expire << '\t'
+                        << name << '\t' << value << '\n';
+                }
+                if (end == std::string::npos)
+                    break;
+                pos = end + 1;
+            }
+            out.close();
+            std::error_code ec;
+            std::filesystem::rename(temp, exported, ec);
+            if (!ec)
+                return " --cookies \"" + exported + "\"";
+            std::filesystem::remove(temp, ec);
+        }
+    }
     return " --cookies-from-browser " + g_ytdl_browser;
 }
 
@@ -4453,29 +4542,528 @@ static bool native_handle_command(const std::string &cmd, std::string &out,
     return false;
 }
 
+static std::atomic<int> g_native_stream_failures{0};
+static std::atomic<long long> g_native_stream_cooldown_ms{0};
+
+static long long now_ms()
+{
+    return (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// ---------------------------------------------------------------------------
+// Native WEB_REMIX + Deno/EJS challenge solver
+// ---------------------------------------------------------------------------
+
+namespace
+{
+std::mutex g_resolver_stats_mutex;
+ResolverPathStats g_resolver_stats[3];
+
+void record_resolver(ResolverPath path, bool ok, long long ms)
+{
+    std::lock_guard<std::mutex> lock(g_resolver_stats_mutex);
+    ResolverPathStats &s = g_resolver_stats[(int)path];
+    ++s.attempts;
+    if (ok)
+        ++s.successes;
+    s.total_ms += ms;
+    s.last_ms = ms;
+}
+} // namespace
+
+ResolverPathStats resolver_stats(ResolverPath path)
+{
+    std::lock_guard<std::mutex> lock(g_resolver_stats_mutex);
+    return g_resolver_stats[(int)path];
+}
+
+void resolver_stats_reset()
+{
+    std::lock_guard<std::mutex> lock(g_resolver_stats_mutex);
+    for (ResolverPathStats &s : g_resolver_stats)
+        s = ResolverPathStats{};
+}
+
+struct EjsPaths
+{
+    bool ok = false;
+    std::string deno;
+    std::string lib;
+    std::string core;
+    std::string cache_dir;
+};
+
+static EjsPaths ejs_paths()
+{
+    static const EjsPaths cached = []() {
+        EjsPaths p;
+        JsRuntime rt = find_js_runtime();
+        if (rt.path.empty())
+            return p;
+        const std::string dir = p100_share_dir() + "/runtime/ejs";
+        p.deno = rt.path;
+        p.lib = dir + "/lib.min.js";
+        p.core = dir + "/core.min.js";
+        p.cache_dir = p100_config_path("player_js");
+        std::error_code ec;
+        std::filesystem::create_directories(p.cache_dir, ec);
+        p.ok = std::filesystem::is_regular_file(p.lib, ec) &&
+               std::filesystem::is_regular_file(p.core, ec) && !ec;
+        return p;
+    }();
+    return cached;
+}
+
+static std::string cache_key_for_player(const std::string &url)
+{
+    std::string key;
+    key.reserve(64);
+    for (char c : url)
+    {
+        if (std::isalnum((unsigned char)c) || c == '-' || c == '_')
+            key += c;
+        else if (!key.empty() && key.back() != '_')
+            key += '_';
+        if (key.size() >= 120)
+            break;
+    }
+    while (!key.empty() && key.back() == '_')
+        key.pop_back();
+    return key.empty() ? "player" : key;
+}
+
+static bool read_cached_file(const std::string &path, std::string &out)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec))
+        return false;
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return !out.empty();
+}
+
+static void write_cached_file(const std::string &path, const std::string &data)
+{
+    const std::string temp = path + ".tmp";
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return;
+    out << data;
+    out.close();
+    std::error_code ec;
+    std::filesystem::rename(temp, path, ec);
+    if (ec)
+        std::filesystem::remove(temp, ec);
+}
+
+// Fetch the player JS once per rollout and cache it next to its preprocessed
+// form. Both live in the config dir so updates can be evicted safely.
+static bool player_js_cached(const EjsPaths &p, const std::string &player_url,
+                             std::string &js_path, std::string &pre_path)
+{
+    const std::string key = cache_key_for_player(player_url);
+    js_path = p.cache_dir + "/" + key + ".js";
+    pre_path = p.cache_dir + "/" + key + ".pre.js";
+    std::string existing;
+    if (read_cached_file(js_path, existing))
+        return true;
+    std::string url = player_url;
+    if (url.rfind("http", 0) != 0)
+        url = "https://www.youtube.com" + url;
+    std::vector<native::HttpHeader> headers = {
+        {"User-Agent",
+         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+         "(KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"},
+        {"Accept", "*/*"},
+    };
+    std::string jar;
+    native::HttpResult res = native::http_get(url, headers, jar);
+    if (!res.ok || res.body.empty())
+        return false;
+    write_cached_file(js_path, res.body);
+    return true;
+}
+
+struct ChallengeSolutions
+{
+    std::string sig;
+    std::string n;
+};
+
+static ChallengeSolutions solve_challenges(const std::string &player_url,
+                                           const std::string &sig,
+                                           const std::string &n,
+                                           std::string &error)
+{
+    ChallengeSolutions out;
+    const EjsPaths p = ejs_paths();
+    if (!p.ok)
+    {
+        error = "Deno/EJS solver unavailable";
+        return out;
+    }
+    std::string js_path, pre_path;
+    if (!player_js_cached(p, player_url, js_path, pre_path))
+    {
+        error = "player JS download failed";
+        return out;
+    }
+    std::string lib, core, player;
+    if (!read_text_file(p.lib, lib) || !read_text_file(p.core, core))
+    {
+        error = "EJS scripts missing";
+        return out;
+    }
+    std::string pre;
+    const bool have_pre = read_cached_file(pre_path, pre);
+    if (!have_pre && !read_text_file(js_path, player))
+    {
+        error = "player JS unreadable";
+        return out;
+    }
+
+    std::string requests = "[";
+    bool first = true;
+    auto add_request = [&](const char *type, const std::string &challenge) {
+        if (challenge.empty())
+            return;
+        if (!first)
+            requests += ",";
+        first = false;
+        requests += "{\"type\":\"";
+        requests += type;
+        requests += "\",\"challenges\":[\"";
+        requests += jsonutil::escape(challenge);
+        requests += "\"]}";
+    };
+    add_request("sig", sig);
+    add_request("n", n);
+    requests += "]";
+
+    std::string input;
+    if (have_pre)
+    {
+        input = "{\"type\":\"preprocessed\",\"preprocessed_player\":\"" +
+                jsonutil::escape(pre) + "\",\"requests\":" + requests +
+                ",\"output_preprocessed\":false}";
+    }
+    else
+    {
+        input = "{\"type\":\"player\",\"player\":\"" +
+                jsonutil::escape(player) + "\",\"requests\":" + requests +
+                ",\"output_preprocessed\":true}";
+    }
+
+    const std::string shim =
+        "\nfunction require(name) {\n"
+        "  const result = (lib?.lib ?? lib)[name];\n"
+        "  if (!result) { throw 'Missing library: ' + name; }\n"
+        "  return result;\n"
+        "}\n"
+        "if (typeof structuredClone !== 'function') {\n"
+        "  function structuredClone(x) { return JSON.parse(JSON.stringify(x)); }\n"
+        "}\n";
+    std::string script = lib + shim + core +
+                         "\nconsole.log(JSON.stringify(jsc.default(" + input +
+                         ")));\n";
+    const std::string script_path =
+        p.cache_dir + "/solve_" +
+        std::to_string((long long)std::chrono::duration_cast<
+                           std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now().time_since_epoch())
+                           .count()) +
+        ".js";
+    write_cached_file(script_path, script);
+
+    const std::string cmd = shell_quote(p.deno) + " run --quiet --no-config " +
+                            shell_quote(script_path);
+    std::string output;
+    const int rc = run_capture(cmd, output);
+    std::error_code ec;
+    std::filesystem::remove(script_path, ec);
+    if (rc != 0)
+    {
+        error = "Deno solver failed";
+        return out;
+    }
+    // Deno prints only the JSON result, but be tolerant of a trailing newline.
+    const std::size_t brace = output.rfind('{');
+    const std::size_t end = output.rfind('}');
+    if (brace == std::string::npos || end == std::string::npos || end < brace)
+    {
+        error = "Deno solver returned no JSON";
+        return out;
+    }
+    jsonv::Value root;
+    std::string parse_error;
+    if (!jsonv::Value::parse(output.substr(brace, end - brace + 1), root,
+                             parse_error))
+    {
+        error = "solver JSON: " + parse_error;
+        return out;
+    }
+    if (root.str("type") == "error")
+    {
+        error = root.str("error", "solver error");
+        return out;
+    }
+    const std::string preprocessed = root.str("preprocessed_player");
+    if (!have_pre && !preprocessed.empty())
+        write_cached_file(pre_path, preprocessed);
+
+    std::unordered_map<std::string, std::string> results;
+    const jsonv::Value &responses = root["responses"];
+    for (const jsonv::Value &response : responses.items())
+    {
+        const jsonv::Value &data = response["data"];
+        for (const auto &member : data.members())
+            results[member.first] = member.second.as_string();
+    }
+    if (!sig.empty())
+        out.sig = results[sig];
+    if (!n.empty())
+        out.n = results[n];
+    if ((!sig.empty() && out.sig.empty()) || (!n.empty() && out.n.empty()))
+        error = "solver did not return a value";
+    return out;
+}
+
+static std::string set_query_param(const std::string &url,
+                                   const std::string &name,
+                                   const std::string &value)
+{
+    const std::size_t q = url.find('?');
+    if (q == std::string::npos)
+        return url + (url.empty() ? "" : "?") + name + "=" + value;
+    std::size_t pos = q + 1;
+    while (pos <= url.size())
+    {
+        const std::size_t end = url.find('&', pos);
+        const std::string pair = url.substr(
+            pos, end == std::string::npos ? std::string::npos : end - pos);
+        const std::size_t eq = pair.find('=');
+        if (eq != std::string::npos && pair.substr(0, eq) == name)
+            return url.substr(0, pos) + name + "=" + value +
+                   (end == std::string::npos ? "" : url.substr(end));
+        if (end == std::string::npos)
+            break;
+        pos = end + 1;
+    }
+    return url + "&" + name + "=" + value;
+}
+
+static std::atomic<int> g_web_failures{0};
+static std::atomic<long long> g_web_cooldown_ms{0};
+
+// WEB_REMIX + Deno/EJS: ~0.5-1.5 s warm instead of yt-dlp's 3-5 s. Returns ""
+// when the web player is refused or the solver is unavailable; the caller then
+// uses the Python backend.
+static std::string try_native_web_stream(const std::string &video_id)
+{
+    const EjsPaths p = ejs_paths();
+    if (!p.ok)
+        return "";
+    if (now_ms() < g_web_cooldown_ms.load(std::memory_order_relaxed))
+        return "";
+    native::WebStreamResult r = native::resolve_web_stream(video_id);
+    if (!r.ok)
+    {
+        const bool throttled =
+            r.trace.status == "LOGIN_REQUIRED" ||
+            r.error.find("429") != std::string::npos ||
+            r.error.find("Too Many Requests") != std::string::npos ||
+            r.trace.reason.find("not a bot") != std::string::npos ||
+            r.trace.reason.find("page needs to be reloaded") != std::string::npos;
+        if (throttled)
+        {
+            g_web_failures.store(0, std::memory_order_relaxed);
+            g_web_cooldown_ms.store(now_ms() + 2 * 60 * 1000,
+                                    std::memory_order_relaxed);
+        }
+        fprintf(stderr, "[native] web player %s: %s / %s\n", video_id.c_str(),
+                r.trace.status.c_str(), r.error.c_str());
+        return "";
+    }
+    std::string error;
+    const auto solve_start = std::chrono::steady_clock::now();
+    const ChallengeSolutions solved =
+        solve_challenges(r.player_js_url, r.sig, r.n, error);
+    const long long solve_ms = (long long)std::chrono::duration_cast<
+                                   std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - solve_start)
+                                   .count();
+    fprintf(stderr, "[native] ejs %s sig=%zu n=%zu in %lldms %s\n",
+            video_id.c_str(), solved.sig.size(), solved.n.size(), solve_ms,
+            error.c_str());
+    if ((!r.sig.empty() && solved.sig.empty()) ||
+        (!r.n.empty() && solved.n.empty()))
+        return "";
+    std::string url = r.url;
+    if (!r.sig.empty())
+        url = set_query_param(url, r.sig_param, solved.sig);
+    if (!r.n.empty())
+        url = set_query_param(url, "n", solved.n);
+    g_web_failures.store(0, std::memory_order_relaxed);
+    return url;
+}
+
 static std::string try_native_stream(const std::string &video_id)
 {
     if (!native_backend_enabled() || !native::http_available())
         return "";
-    native::StreamResult r = native::resolve_audio(video_id);
-    return r.ok ? r.url : "";
+    // 1) VISIONOS: two requests and no JS. First choice while YouTube allows
+    // it; the circuit breaker stops paying for it during a bot-check block.
+    if (now_ms() >= g_native_stream_cooldown_ms.load(std::memory_order_relaxed))
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        native::StreamResult r = native::resolve_audio(video_id);
+        const long long ms = (long long)std::chrono::duration_cast<
+                                 std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - t0)
+                                 .count();
+        record_resolver(ResolverPath::Visionos, r.ok, ms);
+        if (r.ok)
+        {
+            g_native_stream_failures.store(0, std::memory_order_relaxed);
+            return r.url;
+        }
+        fprintf(stderr, "[native] visionos %s failed in %lldms: %s\n",
+                video_id.c_str(), ms, r.error.c_str());
+        // A bot-check/429 is network-side throttling; retrying soon keeps the
+        // block alive. Back off for two minutes. Other failures use the slower
+        // three-strikes rule so a single odd track does not disable native.
+        const bool throttled =
+            r.trace.status == "LOGIN_REQUIRED" ||
+            r.error.find("429") != std::string::npos ||
+            r.error.find("Too Many Requests") != std::string::npos;
+        if (throttled)
+        {
+            g_native_stream_failures.store(0, std::memory_order_relaxed);
+            g_native_stream_cooldown_ms.store(now_ms() + 2 * 60 * 1000,
+                                              std::memory_order_relaxed);
+        }
+        else if (g_native_stream_failures.fetch_add(1, std::memory_order_relaxed) + 1 >= 3)
+        {
+            g_native_stream_failures.store(0, std::memory_order_relaxed);
+            g_native_stream_cooldown_ms.store(now_ms() + 10 * 60 * 1000,
+                                              std::memory_order_relaxed);
+        }
+    }
+    // 2) WEB_REMIX + Deno/EJS: slower than VISIONOS but independent of the
+    // JS-free client's licensing refusals, and still much faster than yt-dlp.
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string url = try_native_web_stream(video_id);
+        const long long ms = (long long)std::chrono::duration_cast<
+                                 std::chrono::milliseconds>(
+                                 std::chrono::steady_clock::now() - t0)
+                                 .count();
+        record_resolver(ResolverPath::Deno, !url.empty(), ms);
+        if (url.empty())
+            fprintf(stderr, "[native] web/ejs %s failed in %lldms\n",
+                    video_id.c_str(), ms);
+        else
+            fprintf(stderr, "[native] web/ejs %s ok in %lldms\n",
+                    video_id.c_str(), ms);
+        return url;
+    }
 }
+
+static thread_local bool g_fetch_native_fallback = false;
 
 std::string fetch_stream_url(const std::string &video_id)
 {
+    g_fetch_native_fallback = false;
     if (is_local_media_id(video_id))
         return ""; // a file, not a stream
-    if (std::string native_url = try_native_stream(video_id); !native_url.empty())
-        return native_url;
+    if (native_backend_enabled() && native::http_available())
+    {
+        if (std::string native_url = try_native_stream(video_id); !native_url.empty())
+            return native_url;
+        // Native is on but refused this track (or is in its cooldown): the
+        // stream will come from yt-dlp. The UI shows this once.
+        g_fetch_native_fallback = true;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
     std::string response = send_play_command("play " + video_id);
-    if (response.find("\"error\"") != std::string::npos)
-        return "";
-    // Guard against a stale reply from the previous command (see the timeout
-    // resync in send_command_on): never hand another track's URL to mpv.
-    const std::string id = json_get_string(response, "id");
-    if (!id.empty() && id != video_id)
-        return "";
-    return json_get_string(response, "url");
+    const long long py_ms = (long long)std::chrono::duration_cast<
+                                std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0)
+                                .count();
+    std::string url;
+    if (response.find("\"error\"") == std::string::npos)
+    {
+        // Guard against a stale reply from the previous command (see the timeout
+        // resync in send_command_on): never hand another track's URL to mpv.
+        const std::string id = json_get_string(response, "id");
+        if (id.empty() || id == video_id)
+            url = json_get_string(response, "url");
+    }
+    record_resolver(ResolverPath::Python, !url.empty(), py_ms);
+    return url;
+}
+
+bool fetch_used_native_fallback()
+{
+    return g_fetch_native_fallback;
+}
+
+bool benchmark_resolve(const std::string &video_id, ResolverPath path,
+                       long long &ms, std::string &error)
+{
+    ms = 0;
+    error.clear();
+    if (video_id.size() != 11)
+    {
+        error = "no track selected";
+        return false;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    bool ok = false;
+    if (path == ResolverPath::Visionos)
+    {
+        native::StreamResult r = native::resolve_audio(video_id);
+        ok = r.ok;
+        error = r.error;
+    }
+    else if (path == ResolverPath::Deno)
+    {
+        native::WebStreamResult r = native::resolve_web_stream(video_id);
+        if (!r.ok)
+            error = r.error;
+        else
+        {
+            std::string solver_error;
+            const ChallengeSolutions solved =
+                solve_challenges(r.player_js_url, r.sig, r.n, solver_error);
+            ok = (r.sig.empty() || !solved.sig.empty()) &&
+                 (r.n.empty() || !solved.n.empty());
+            if (!ok)
+                error = solver_error.empty() ? "challenge solve failed"
+                                             : solver_error;
+        }
+    }
+    else
+    {
+        std::string response = send_play_command("play_fresh " + video_id);
+        const std::string id = json_get_string(response, "id");
+        const std::string url = json_get_string(response, "url");
+        ok = response.find("\"error\"") == std::string::npos && !url.empty() &&
+             (id.empty() || id == video_id);
+        if (!ok)
+            error = json_get_string(response, "error");
+    }
+    ms = (long long)std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - t0)
+             .count();
+    record_resolver(path, ok, ms);
+    return ok;
 }
 
 // Speculative prefetch variant: goes to the dedicated prefetch backend
@@ -4501,17 +5089,30 @@ std::string fetch_stream_url_prefetch(const std::string &video_id)
 
 std::string fetch_stream_url_fresh(const std::string &video_id)
 {
+    g_fetch_native_fallback = false;
     if (is_local_media_id(video_id))
         return "";
-    if (std::string native_url = try_native_stream(video_id); !native_url.empty())
-        return native_url;
+    if (native_backend_enabled() && native::http_available())
+    {
+        if (std::string native_url = try_native_stream(video_id); !native_url.empty())
+            return native_url;
+        g_fetch_native_fallback = true;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
     std::string response = send_play_command("play_fresh " + video_id);
-    if (response.find("\"error\"") != std::string::npos)
-        return "";
-    const std::string id = json_get_string(response, "id");
-    if (!id.empty() && id != video_id)
-        return "";
-    return json_get_string(response, "url");
+    const long long py_ms = (long long)std::chrono::duration_cast<
+                                std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0)
+                                .count();
+    std::string url;
+    if (response.find("\"error\"") == std::string::npos)
+    {
+        const std::string id = json_get_string(response, "id");
+        if (id.empty() || id == video_id)
+            url = json_get_string(response, "url");
+    }
+    record_resolver(ResolverPath::Python, !url.empty(), py_ms);
+    return url;
 }
 
 VideoStreamUrls fetch_video_stream_urls(const std::string &video_id, bool fresh, int max_height,

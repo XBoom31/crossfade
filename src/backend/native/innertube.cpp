@@ -6,8 +6,18 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
+
+#ifdef P100_HAVE_OPENSSL
+#include <openssl/sha.h>
+#endif
 
 namespace native
 {
@@ -25,11 +35,20 @@ constexpr const char *kClientUa =
 constexpr const char *kPageUa =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/120.0.0.0 Safari/537.36";
+// WEB_REMIX player requests: yt-dlp uses a current desktop Chrome UA and the
+// rolled client version from the watch page (extracted into the session).
+constexpr const char *kWebUa =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, "
+    "like Gecko) Chrome/157.0.0.0 Safari/537.36";
+constexpr const char *kWebVersionFallback = "1.20261208.11.00";
 
 struct Session
 {
     std::string cookies;
     std::string visitor;
+    std::string account; // browser.json Cookie header the session was built from
+    std::string player_js_url;
+    std::string client_version;
     std::chrono::steady_clock::time_point at{};
     bool valid = false;
 };
@@ -37,8 +56,193 @@ struct Session
 std::mutex g_session_mutex;
 Session g_session;
 
+// The app signs in through a WebView and stores the request headers it uses in
+// <config>/browser.json. The `cookie` value is a full Cookie header, so it can
+// be handed to the native resolver unchanged. Without it the anonymous VISIONOS
+// client is refused (LOGIN_REQUIRED) for most licensed music, which is why the
+// native path used to fall back to yt-dlp for everything that was not cached.
+std::string config_dir()
+{
+    if (const char *override_dir = getenv("P100_CONFIG_DIR");
+        override_dir && *override_dir)
+        return override_dir;
+#ifdef P100_WINDOWS
+    if (const char *appdata = getenv("APPDATA"); appdata && *appdata)
+        return (std::filesystem::path(appdata) / "crossfade").string();
+    if (const char *home = getenv("USERPROFILE"); home && *home)
+        return (std::filesystem::path(home) / ".config" / "crossfade").string();
+#else
+    if (const char *xdg = getenv("XDG_CONFIG_HOME"); xdg && *xdg)
+        return (std::filesystem::path(xdg) / "crossfade").string();
+    if (const char *home = getenv("HOME"); home && *home)
+        return (std::filesystem::path(home) / ".config" / "crossfade").string();
+#endif
+    return ".";
+}
+
+std::string file_text(const std::string &path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return "";
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+std::string account_cookies()
+{
+    const std::string path =
+        (std::filesystem::path(config_dir()) / "browser.json").string();
+    const std::string text = file_text(path);
+    if (text.empty())
+        return "";
+    jsonv::Value root;
+    std::string error;
+    if (!jsonv::Value::parse(text, root, error))
+        return "";
+    std::string cookies = root.str("cookie");
+    // A header value with line breaks would corrupt the Cookie header.
+    cookies.erase(std::remove_if(cookies.begin(), cookies.end(),
+                                 [](char c) { return c == '\r' || c == '\n'; }),
+                  cookies.end());
+    return cookies;
+}
+
 std::mutex g_trace_mutex;
 std::vector<ResolveTrace> g_traces;
+
+std::string percent_decode(const std::string &s)
+{
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i)
+    {
+        if (s[i] == '%' && i + 2 < s.size())
+        {
+            auto hex = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+            };
+            const int hi = hex(s[i + 1]), lo = hex(s[i + 2]);
+            if (hi >= 0 && lo >= 0)
+            {
+                out += (char)((hi << 4) | lo);
+                i += 2;
+                continue;
+            }
+        }
+        out += s[i];
+    }
+    return out;
+}
+
+std::string cookie_value(const std::string &jar, const std::string &name)
+{
+    std::size_t pos = 0;
+    while (pos < jar.size())
+    {
+        while (pos < jar.size() && (jar[pos] == ' ' || jar[pos] == ';'))
+            ++pos;
+        const std::size_t end = jar.find(';', pos);
+        const std::string pair = jar.substr(
+            pos, end == std::string::npos ? std::string::npos : end - pos);
+        const std::size_t eq = pair.find('=');
+        if (eq != std::string::npos && pair.substr(0, eq) == name)
+            return pair.substr(eq + 1);
+        if (end == std::string::npos)
+            break;
+        pos = end + 1;
+    }
+    return "";
+}
+
+std::string sha1_hex(const std::string &s)
+{
+#ifdef P100_HAVE_OPENSSL
+    unsigned char digest[SHA_DIGEST_LENGTH];
+    SHA1(reinterpret_cast<const unsigned char *>(s.data()), s.size(), digest);
+    char out[SHA_DIGEST_LENGTH * 2 + 1];
+    for (int i = 0; i < SHA_DIGEST_LENGTH; ++i)
+        std::snprintf(out + i * 2, 3, "%02x", digest[i]);
+    return std::string(out, SHA_DIGEST_LENGTH * 2);
+#else
+    (void)s;
+    return "";
+#endif
+}
+
+std::string sapisid_authorization(const std::string &jar)
+{
+    std::string sapisid = cookie_value(jar, "SAPISID");
+    if (sapisid.empty())
+        sapisid = cookie_value(jar, "__Secure-3PAPISID");
+    if (sapisid.empty())
+        return "";
+    const long long ts = (long long)std::time(nullptr);
+    const std::string prefix = std::to_string(ts) + " ";
+    const std::string origin = " https://music.youtube.com";
+    std::string auth = "SAPISIDHASH " + std::to_string(ts) + "_" +
+                       sha1_hex(prefix + sapisid + origin);
+    const std::pair<const char *, const char *> extra[] = {
+        {"__Secure-1PAPISID", "SAPISID1PHASH"},
+        {"__Secure-3PAPISID", "SAPISID3PHASH"},
+    };
+    for (const auto &[cookie, scheme] : extra)
+    {
+        const std::string value = cookie_value(jar, cookie);
+        if (!value.empty())
+            auth += " " + std::string(scheme) + " " + std::to_string(ts) + "_" +
+                    sha1_hex(prefix + value + origin);
+    }
+    return auth;
+}
+
+std::string query_value(const std::string &url, const std::string &name)
+{
+    const std::size_t q = url.find('?');
+    if (q == std::string::npos)
+        return "";
+    std::size_t pos = q + 1;
+    while (pos < url.size())
+    {
+        const std::size_t end = url.find('&', pos);
+        const std::string pair = url.substr(
+            pos, end == std::string::npos ? std::string::npos : end - pos);
+        const std::size_t eq = pair.find('=');
+        if (eq != std::string::npos && pair.substr(0, eq) == name)
+            return percent_decode(pair.substr(eq + 1));
+        if (end == std::string::npos)
+            break;
+        pos = end + 1;
+    }
+    return "";
+}
+
+std::string set_query_value(const std::string &url, const std::string &name,
+                            const std::string &value)
+{
+    const std::size_t q = url.find('?');
+    if (q == std::string::npos)
+        return url + (url.empty() ? "" : "?") + name + "=" + value;
+    std::size_t pos = q + 1;
+    while (pos <= url.size())
+    {
+        const std::size_t end = url.find('&', pos);
+        const std::string pair = url.substr(
+            pos, end == std::string::npos ? std::string::npos : end - pos);
+        const std::size_t eq = pair.find('=');
+        if (eq != std::string::npos && pair.substr(0, eq) == name)
+            return url.substr(0, pos) + name + "=" + value +
+                   (end == std::string::npos ? "" : url.substr(end));
+        if (end == std::string::npos)
+            break;
+        pos = end + 1;
+    }
+    return url + "&" + name + "=" + value;
+}
 
 constexpr long long kSessionTtlSec = 3 * 60 * 60;
 constexpr std::size_t kTraceMax = 64;
@@ -219,9 +423,36 @@ std::string extract_visitor(const std::string &html)
     return html.substr(begin, end - begin);
 }
 
-// scheme://host/path, query stripped: URLs carry the client IP and signature.
-std::string url_prefix(const std::string &url)
+std::string extract_client_version(const std::string &html)
 {
+    const char *needle = "\"INNERTUBE_CLIENT_VERSION\":\"";
+    const std::size_t pos = html.find(needle);
+    if (pos == std::string::npos)
+        return "";
+    const std::size_t begin = pos + std::strlen(needle);
+    const std::size_t end = html.find('"', begin);
+    return end == std::string::npos ? "" : html.substr(begin, end - begin);
+}
+
+// The player JS URL is in the watch page's ytcfg. The web client needs it to
+// solve the sig/n challenges; it changes with each player rollout.
+std::string extract_player_js(const std::string &html){
+    const char *keys[] = {"\"PLAYER_JS_URL\":\"", "\"jsUrl\":\""};
+    for (const char *needle : keys)
+    {
+        const std::size_t pos = html.find(needle);
+        if (pos == std::string::npos)
+            continue;
+        const std::size_t begin = pos + std::strlen(needle);
+        const std::size_t end = html.find('"', begin);
+        if (end != std::string::npos && end > begin)
+            return html.substr(begin, end - begin);
+    }
+    return "";
+}
+
+// scheme://host/path, query stripped: URLs carry the client IP and signature.
+std::string url_prefix(const std::string &url){
     const std::size_t scheme = url.find("://");
     const std::size_t path = url.find('/', scheme == std::string::npos ? 0 : scheme + 3);
     return url.substr(0, path == std::string::npos ? url.size() : path);
@@ -229,7 +460,10 @@ std::string url_prefix(const std::string &url)
 
 bool refresh_session(ResolveTrace &trace)
 {
-    std::string jar;
+    // Start from the signed-in session so the VISITOR_DATA belongs to the
+    // account (and so licensed tracks stop being LOGIN_REQUIRED).
+    std::string jar = account_cookies();
+    const bool signed_in = !jar.empty();
     std::vector<HttpHeader> headers = {
         {"User-Agent", kPageUa},
         {"Accept-Language", "en-US,en;q=0.9"},
@@ -237,15 +471,35 @@ bool refresh_session(ResolveTrace &trace)
     };
     // The watch page sets the visitor cookies and embeds VISITOR_DATA in
     // ytcfg. Any video id works; the session is not tied to the content.
-    HttpResult res = http_get("https://www.youtube.com/watch?v=dQw4w9WgXcQ", headers, jar);
-    trace.page_bytes = res.bytes;
-    trace.session_ms = res.ms;
+    // A blocked watch page (HTTP 429 / google.com/sorry) is common after a
+    // burst of resolves, and the home page carries the same VISITOR_DATA.
+    const char *pages[] = {"https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                           "https://www.youtube.com/"};
+    std::string visitor;
+    std::string player_js;
+    std::string client_version;
+    HttpResult res;
+    for (const char *url : pages)
+    {
+        res = http_get(url, headers, jar);
+        trace.page_bytes = res.bytes;
+        trace.session_ms = res.ms;
+        if (!res.ok)
+            continue;
+        visitor = extract_visitor(res.body);
+        if (player_js.empty())
+            player_js = extract_player_js(res.body);
+        if (client_version.empty())
+            client_version = extract_client_version(res.body);
+        if (!visitor.empty())
+            break;
+    }
+    trace.account = signed_in;
     if (!res.ok)
     {
         trace.error = "session: " + res.error;
         return false;
     }
-    const std::string visitor = extract_visitor(res.body);
     if (visitor.empty())
     {
         trace.error = "session: no VISITOR_DATA";
@@ -254,6 +508,9 @@ bool refresh_session(ResolveTrace &trace)
     std::lock_guard<std::mutex> lock(g_session_mutex);
     g_session.cookies = jar;
     g_session.visitor = visitor;
+    g_session.account = signed_in ? account_cookies() : "";
+    g_session.player_js_url = player_js;
+    g_session.client_version = client_version;
     g_session.at = std::chrono::steady_clock::now();
     g_session.valid = true;
     return true;
@@ -367,7 +624,8 @@ bool player_call(const std::string &video_id, bool refresh, jsonv::Value &root,
                          .count();
     const auto total_start = std::chrono::steady_clock::now();
 
-    if (refresh || !session_fresh(g_session))
+    const std::string account = account_cookies();
+    if (refresh || !session_fresh(g_session) || account != g_session.account)
     {
         trace.session_hit = false;
         trace.session_refreshed = refresh;
@@ -375,7 +633,10 @@ bool player_call(const std::string &video_id, bool refresh, jsonv::Value &root,
             return false;
     }
     else
+    {
         trace.session_hit = true;
+        trace.account = !g_session.account.empty();
+    }
 
     std::string cookies, visitor;
     {
@@ -468,9 +729,21 @@ StreamResult resolve_audio(const std::string &video_id)
     }
 
     // One retry with a fresh session: stale visitor cookies are the usual
-    // reason a player call starts returning LOGIN_REQUIRED.
+    // reason a player call starts returning LOGIN_REQUIRED. A bot-check or a
+    // 429 is not a session problem, and refreshing the (2 MB) watch page for
+    // it just feeds the rate limiter, so those return immediately.
     if (!attempt(video_id, out, false))
     {
+        const bool throttled =
+            out.trace.status == "LOGIN_REQUIRED" ||
+            out.trace.error.find("429") != std::string::npos ||
+            out.trace.error.find("Too Many Requests") != std::string::npos;
+        if (throttled)
+        {
+            out.error = out.trace.error;
+            record(out.trace);
+            return out;
+        }
         StreamResult retry;
         retry.trace = out.trace;
         if (attempt(video_id, retry, true))
@@ -484,6 +757,238 @@ StreamResult resolve_audio(const std::string &video_id)
     }
     if (!out.ok)
         out.error = out.trace.error;
+    record(out.trace);
+    return out;
+}
+
+WebStreamResult resolve_web_stream(const std::string &video_id)
+{
+    WebStreamResult out;
+    out.trace.video_id = video_id;
+    out.trace.client = "WEB_REMIX";
+    if (video_id.size() != 11)
+    {
+        out.error = "bad video id";
+        out.trace.error = out.error;
+        record(out.trace);
+        return out;
+    }
+    if (!http_available())
+    {
+        out.error = "native backend needs TLS (OpenSSL)";
+        out.trace.error = out.error;
+        record(out.trace);
+        return out;
+    }
+    const std::string account = account_cookies();
+    if (!session_fresh(g_session) || account != g_session.account ||
+        g_session.player_js_url.empty() || g_session.client_version.empty())
+    {
+        if (!refresh_session(out.trace))
+        {
+            out.error = out.trace.error;
+            record(out.trace);
+            return out;
+        }
+    }
+    else
+        out.trace.session_hit = true;
+
+    std::string cookies, visitor, player_js, version;
+    {
+        std::lock_guard<std::mutex> lock(g_session_mutex);
+        cookies = g_session.cookies;
+        visitor = g_session.visitor;
+        player_js = g_session.player_js_url;
+        version = g_session.client_version;
+    }
+    out.player_js_url = player_js;
+    if (visitor.empty())
+    {
+        out.error = "session: no VISITOR_DATA";
+        out.trace.error = out.error;
+        record(out.trace);
+        return out;
+    }
+    if (version.empty() || version[0] != '1')
+        version = kWebVersionFallback;
+    out.trace.account = !account.empty();
+
+    std::string body;
+    body.reserve(512);
+    body += "{\"context\":{\"client\":{\"clientName\":\"WEB_REMIX\",";
+    body += "\"clientVersion\":\"" + version + "\",";
+    body += "\"hl\":\"en\",\"gl\":\"US\",";
+    body += "\"userAgent\":\"" + std::string(kWebUa) + "\",";
+    body += "\"visitorData\":\"" + visitor + "\"";
+    body += "}},\"videoId\":\"" + video_id + "\",";
+    body += "\"contentCheckOk\":true,\"racyCheckOk\":true}";
+
+    std::vector<HttpHeader> headers = {
+        {"User-Agent", kWebUa},
+        {"Content-Type", "application/json"},
+        {"X-YouTube-Client-Name", "67"},
+        {"X-YouTube-Client-Version", version},
+        {"X-Goog-Visitor-Id", visitor},
+        {"X-Origin", "https://music.youtube.com"},
+        {"Origin", "https://music.youtube.com"},
+        {"Referer", "https://music.youtube.com/"},
+        {"Accept-Language", "en-US,en;q=0.9"},
+    };
+    const std::string auth = sapisid_authorization(cookies);
+    if (!auth.empty())
+    {
+        headers.push_back({"Authorization", auth});
+        headers.push_back({"X-Goog-AuthUser", "0"});
+        headers.push_back({"X-YouTube-Bootstrap-Logged-In", "true"});
+    }
+
+    const auto total_start = std::chrono::steady_clock::now();
+    const HttpResult res = http_post_json(
+        "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+        body, headers, cookies);
+    out.trace.player_ms = res.ms;
+    out.trace.player_bytes = res.bytes;
+    out.trace.total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - total_start)
+                             .count();
+    if (!res.ok)
+    {
+        out.error = "player: " + res.error;
+        if (!res.body.empty())
+            out.error += " " + res.body.substr(0, 140);
+        out.trace.error = out.error;
+        record(out.trace);
+        return out;
+    }
+    jsonv::Value root;
+    std::string parse_error;
+    if (!jsonv::Value::parse(res.body, root, parse_error))
+    {
+        out.error = "player json: " + parse_error;
+        out.trace.error = out.error;
+        record(out.trace);
+        return out;
+    }
+    out.trace.status = root["playabilityStatus"].str("status");
+    out.trace.reason = root["playabilityStatus"].str("reason");
+    if (out.trace.status != "OK")
+    {
+        out.error = out.trace.reason.empty()
+                        ? ("playability " + out.trace.status)
+                        : out.trace.reason;
+        out.trace.error = out.error;
+        record(out.trace);
+        return out;
+    }
+
+    struct Candidate
+    {
+        int score = 0;
+        int itag = 0;
+        int bitrate = 0;
+        std::string mime;
+        std::string url;
+        std::string sig;
+        std::string sp;
+        std::string n;
+    };
+    Candidate best;
+    std::size_t formats = 0, audio = 0;
+    auto scan = [&](const jsonv::Value &list) {
+        if (!list.is_array())
+            return;
+        formats += list.size();
+        for (std::size_t i = 0; i < list.size(); ++i)
+        {
+            const jsonv::Value &f = list.at(i);
+            const std::string mime = f.str("mimeType");
+            if (mime.rfind("audio/", 0) != 0)
+                continue;
+            Candidate c;
+            c.mime = mime;
+            c.itag = (int)f["itag"].as_int();
+            c.bitrate = (int)f["bitrate"].as_int();
+            c.url = f.str("url");
+            std::string cipher = f.str("signatureCipher");
+            if (cipher.empty())
+                cipher = f.str("cipher");
+            if (!cipher.empty())
+            {
+                // cipher is a small query string: s=...&sp=sig&url=https%3A...
+                std::string s, sp, u;
+                std::size_t pos = 0;
+                while (pos <= cipher.size())
+                {
+                    const std::size_t end = cipher.find('&', pos);
+                    const std::string pair = cipher.substr(
+                        pos, end == std::string::npos ? std::string::npos
+                                                     : end - pos);
+                    const std::size_t eq = pair.find('=');
+                    if (eq != std::string::npos)
+                    {
+                        const std::string key = pair.substr(0, eq);
+                        const std::string value = pair.substr(eq + 1);
+                        if (key == "s")
+                            s = percent_decode(value);
+                        else if (key == "sp")
+                            sp = percent_decode(value);
+                        else if (key == "url")
+                            u = percent_decode(value);
+                    }
+                    if (end == std::string::npos)
+                        break;
+                    pos = end + 1;
+                }
+                if (u.empty())
+                    continue;
+                c.url = u;
+                c.sig = s;
+                c.sp = sp.empty() ? "sig" : sp;
+            }
+            if (c.url.empty())
+                continue;
+            c.n = query_value(c.url, "n");
+            int score = c.bitrate;
+            if (c.itag == 251)
+                score += 10000000;
+            else if (c.itag == 250)
+                score += 5000000;
+            else if (c.itag == 140)
+                score += 2000000;
+            if (mime.find("opus") != std::string::npos ||
+                mime.find("webm") != std::string::npos)
+                score += 100000;
+            ++audio;
+            if (score > best.score)
+            {
+                best = c;
+                best.score = score;
+            }
+        }
+    };
+    scan(root["streamingData"]["adaptiveFormats"]);
+    scan(root["streamingData"]["formats"]);
+    out.trace.formats = (int)formats;
+    out.trace.audio_formats = (int)audio;
+    if (best.url.empty())
+    {
+        out.error = "no audio formats";
+        out.trace.error = out.error;
+        record(out.trace);
+        return out;
+    }
+    out.ok = true;
+    out.url = best.url;
+    out.sig = best.sig;
+    out.sig_param = best.sp;
+    out.n = best.n;
+    out.itag = best.itag;
+    out.bitrate = best.bitrate;
+    out.mime = best.mime;
+    out.trace.itag = best.itag;
+    out.trace.bitrate = best.bitrate;
+    out.trace.url_prefix = url_prefix(best.url);
     record(out.trace);
     return out;
 }

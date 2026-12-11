@@ -263,6 +263,15 @@ def _artist_id(track):
 # substring-guessing the message text.
 _AUTH_MARKERS = ('auth', 'cookie', 'oauth', 'browser.json', 'forbidden',
                  'unauthorized', '401', '403', 'sign in', 'sign-in', 'logged')
+# YouTube refusing content is not a sign-in problem: its "confirm you're not a
+# bot", age-gate and SABR-only answers all mention signing in, which used to
+# send users to the auth panel for a track/network block.
+_RATE_LIMIT_MARKERS = ('http error 429', 'too many requests', '429 too many',
+                       'rate limit', 'google.com/sorry', 'sorry/index')
+_BLOCKED_MARKERS = ('not a bot', 'confirm you', 'requested format is not available',
+                    'only images are available', 'sabr streaming',
+                    'age-restricted', 'age restricted', 'music premium',
+                    'video unavailable', 'playability')
 _NETWORK_MARKERS = ('name resolution', 'name or service not known',
                     'temporary failure', 'network is unreachable',
                     'connection refused', 'connection reset', 'connection aborted',
@@ -274,6 +283,10 @@ _NETWORK_MARKERS = ('name resolution', 'name or service not known',
 
 def _classify_error(msg):
     m = (msg or '').lower()
+    if any(k in m for k in _RATE_LIMIT_MARKERS):
+        return 'rate_limit'
+    if any(k in m for k in _BLOCKED_MARKERS):
+        return 'blocked'
     if any(k in m for k in _AUTH_MARKERS):
         return 'auth'
     if any(k in m for k in _NETWORK_MARKERS):
@@ -348,8 +361,7 @@ def get_song_extras(video_id):
         'extractor_args': {'youtube': {'comment_sort': ['top'],
                                        'max_comments': ['50,10']}},
     }
-    if browser:
-        opts['cookiesfrombrowser'] = (browser,)
+    _apply_ytdlp_cookies(opts, browser)
     try:
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(
@@ -1081,6 +1093,76 @@ def _config_dir():
     return (os.environ.get("P100_CONFIG_DIR")
             or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                             "crossfade"))
+
+
+_AUTH_HEADER_KEYS = {
+    "accept", "accept-language", "authorization", "cookie", "origin",
+    "referer", "user-agent", "x-goog-authuser", "x-origin",
+}
+
+
+def _browser_cookie_pairs(raw):
+    """Turn browser.json into (name, value) cookie pairs.
+
+    The login helper stores the WebView's request headers, so the real session
+    lives in the `cookie` header string. Older exports are a plain
+    name -> value map; both shapes are accepted.
+    """
+    header = raw.get("cookie")
+    if isinstance(header, str) and "=" in header:
+        pairs = []
+        for part in header.split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name and name.lower() not in _AUTH_HEADER_KEYS:
+                pairs.append((name, value))
+        if pairs:
+            return pairs
+    return [(k, v) for k, v in raw.items()
+            if isinstance(v, str) and v and k.lower() not in _AUTH_HEADER_KEYS]
+
+
+def _ytdlp_cookie_file():
+    """Export browser.json to a Netscape cookie file for yt-dlp.
+
+    The app signs in a WebView and stores cookies in browser.json; yt-dlp's
+    --cookies-from-browser reads the browser profile instead, which is often a
+    different session (or signed out) and now fails YouTube's bot check. This
+    file is the session the rest of the app actually uses.
+    """
+    src = os.path.join(_config_dir(), "browser.json")
+    try:
+        with open(src, encoding="utf-8") as f:
+            cookies = json.load(f)
+    except Exception:
+        return ""
+    if not isinstance(cookies, dict) or not cookies:
+        return ""
+    entries = _browser_cookie_pairs(cookies)
+    if not entries:
+        return ""
+    out = os.path.join(_config_dir(), "ytdlp-cookies.txt")
+    expire = int(time.time()) + 30 * 24 * 3600
+    lines = ["# Netscape HTTP Cookie File"]
+    for domain, subdomains in ((".youtube.com", "TRUE"), (".google.com", "TRUE")):
+        for name, value in entries:
+            value = value.replace("\t", "").replace("\r", "").replace("\n", "")
+            lines.append("%s\t%s\t/\tTRUE\t%d\t%s\t%s"
+                         % (domain, subdomains, expire, name, value))
+    try:
+        with open(out, "w", encoding="ascii", errors="replace") as f:
+            f.write("\n".join(lines) + "\n")
+    except OSError:
+        return ""
+    return out
+
+
+def _apply_ytdlp_cookies(opts, browser):
+    path = _ytdlp_cookie_file()
+    if path:
+        opts["cookiefile"] = path
+    elif browser:
+        opts["cookiesfrombrowser"] = (browser,)
+    return path
 
 
 def _spotify_progress_path():
@@ -2560,10 +2642,10 @@ def _in_process_extract(video_id, client_arg, browser):
 
     def attempt(with_cookies):
         opts = dict(base)
-        if with_cookies and browser:
-            # yt-dlp expects (browser, profile, keyring, container); a bare
-            # string is unpacked character by character.
-            opts['cookiesfrombrowser'] = (browser,)
+        if with_cookies:
+            # Prefer the app's own browser.json session; the browser profile is
+            # frequently a different (or signed-out) session.
+            _apply_ytdlp_cookies(opts, browser)
         # The primary client instance is kept per thread: yt-dlp caches the
         # player JS and its signature solver on the instance (~1 s per next
         # resolve). Cookie and fallback-client variants stay ephemeral.
@@ -2595,10 +2677,16 @@ def _in_process_extract(video_id, client_arg, browser):
             return None, 'yt-dlp module returned no URL'
         return url, None
 
-    url, err = attempt(False)
-    if url or not browser:
+    cookie_file = _ytdlp_cookie_file()
+    first_with_cookies = bool(cookie_file)
+    url, err = attempt(first_with_cookies)
+    if url or not (browser or cookie_file):
         return url, err
-    return attempt(True)
+    if first_with_cookies and _format_dead_end(err):
+        # The signed-in session is the strongest one available; an anonymous
+        # retry cannot fix a format dead end.
+        return None, err
+    return attempt(not first_with_cookies)
 
 
 def _extract_stream_url(video_id, client_arg, browser, deadline=None):
@@ -2625,7 +2713,10 @@ def _extract_stream_url(video_id, client_arg, browser, deadline=None):
         cmd += ["--extractor-args", f"youtube:player_client={client_arg}"]
     cmd.append(f"https://www.youtube.com/watch?v={video_id}")
     attempts = [cmd]
-    if browser:
+    cookie_file = _ytdlp_cookie_file()
+    if cookie_file:
+        attempts.append(cmd[:3] + ["--cookies", cookie_file] + cmd[3:])
+    elif browser:
         attempts.append(cmd[:3] + ["--cookies-from-browser", browser] + cmd[3:])
     for attempt in attempts:
         if deadline is not None and time.time() >= deadline:
@@ -2650,6 +2741,41 @@ def _extract_stream_url(video_id, client_arg, browser, deadline=None):
 # `c=` parameter of a probe-verified googlevideo URL). Tried first on every
 # resolve; None means fall through to yt-dlp's default order.
 _warm_client = None
+
+# YouTube answers bursts of player requests with "Sign in to confirm you're not
+# a bot" or HTTP 429. Each yt-dlp resolve makes several requests, and prefetch
+# runs them concurrently, so without a cooldown the app keeps the block alive
+# (native stops working minutes after a cold start). Background work pauses
+# while this is set; a user-requested play still gets one client attempt.
+_RATE_LIMIT_MARKERS = ('not a bot', 'too many requests', 'http error 429',
+                       '429 too many', 'google.com/sorry', 'sorry/index')
+_rate_limit_until = 0.0
+_rate_limit_lock = threading.Lock()
+
+
+def _is_throttle_error(message):
+    text = (message or '').lower()
+    return any(marker in text for marker in _RATE_LIMIT_MARKERS)
+
+
+def _throttle_remaining():
+    with _rate_limit_lock:
+        return max(0.0, _rate_limit_until - time.time())
+
+
+def _note_throttle(message):
+    global _rate_limit_until
+    if not _is_throttle_error(message):
+        return
+    cooldown = max(30.0, _tune('backend.rate_limit_cooldown_sec', 120))
+    with _rate_limit_lock:
+        until = time.time() + cooldown
+        announce = until > _rate_limit_until + 5
+        _rate_limit_until = max(_rate_limit_until, until)
+    if announce:
+        print(f"[resolve] YouTube is throttling this network; pausing "
+              f"background resolves for {cooldown:.0f}s", file=sys.stderr,
+              flush=True)
 
 
 def _client_from_url(url):
@@ -2795,7 +2921,7 @@ def _fallback_stream_url(video_id):
                 return None
             _save_fallback_id(video_id, source)
         browser = os.environ.get('P100_BROWSER')
-        for client_arg in ('visionos', 'web_music', None) + _PLAYER_CLIENT_FALLBACKS:
+        for client_arg in ('web_music', None, 'visionos') + _PLAYER_CLIENT_FALLBACKS:
             url, _ = _extract_stream_url(source, client_arg, browser)
             if url and _url_playable(url):
                 return url
@@ -2824,15 +2950,12 @@ def get_stream_url(video_id, fresh=False):
     browser = os.environ.get('P100_BROWSER')
     last_error = "yt-dlp returned no URL"
     last_url = None
-    # Warm client first: the one that last produced a playable URL this
-    # session. After that: `visionos` and `web_music` are the profiles whose
-    # URLs reliably survive both the probe and mpv (measured 1.4-2.1 s vs
-    # ~3 s for the default order, whose URL is usually rejected at fetch).
+    # web_music resolves in ~3 s with the account cookies and the JS solver;
+    # the default cascade takes ~9 s because it walks several clients. visionos
+    # is JSLess but YouTube now refuses licensed music there, so it is last.
     global _warm_client
-    client_args = []
-    if _warm_client:
-        client_args.append(_warm_client)
-    for c in ('visionos', 'web_music', None) + _PLAYER_CLIENT_FALLBACKS:
+    client_args = ['web_music', None]
+    for c in ('visionos',) + _PLAYER_CLIENT_FALLBACKS:
         if c not in client_args:
             client_args.append(c)
     # Without a JS runtime most clients cannot build audio formats at all.
@@ -2841,6 +2964,10 @@ def get_stream_url(video_id, fresh=False):
     js_available = _js_runtime_available()
     if not js_available:
         client_args = [c for c in client_args if c in ('visionos', 'mweb')]
+    # While YouTube is throttling this network, one attempt is enough. Walking
+    # the whole client list (and its page fetches) keeps the block alive.
+    if _throttle_remaining() > 0:
+        client_args = ['web_music']
     # Hard stop for the whole resolve. Each client attempt can start a yt-dlp
     # process and probe a URL; an unbounded cascade blocks the command thread
     # long past the app's 45 s read timeout, which reads as "backend is not
@@ -2853,6 +2980,9 @@ def get_stream_url(video_id, fresh=False):
         url, err = _extract_stream_url(video_id, client_arg, browser, deadline)
         if not url:
             last_error = err
+            if _is_throttle_error(err):
+                _note_throttle(err)
+                break
             continue
         if _url_playable(url):
             _cache_stream_url(video_id, url)
@@ -2876,7 +3006,8 @@ def get_stream_url(video_id, fresh=False):
         return {'url': fallback, 'id': video_id}
     if not js_available:
         last_error = _missing_runtime_hint(last_error)
-    return {'error': last_error}
+    _note_throttle(last_error)
+    return _err(last_error)
 
 
 # ---------------------------------------------------------------------------
@@ -3147,8 +3278,8 @@ def _in_process_extract_video(video_id, client_arg, browser, fmt=_VIDEO_FORMAT):
 
     def attempt(with_cookies):
         opts = dict(base)
-        if with_cookies and browser:
-            opts['cookiesfrombrowser'] = (browser,)
+        if with_cookies:
+            _apply_ytdlp_cookies(opts, browser)
         persistent = client_arg in (None, 'web_music', 'visionos')
         try:
             ydl = (_thread_ydl(client_arg, browser if with_cookies else None, opts)
@@ -3170,10 +3301,14 @@ def _in_process_extract_video(video_id, client_arg, browser, fmt=_VIDEO_FORMAT):
             return None, None, 'yt-dlp module returned no video URL'
         return video, audio, None
 
-    video, audio, err = attempt(False)
-    if video or not browser:
+    cookie_file = _ytdlp_cookie_file()
+    first_with_cookies = bool(cookie_file)
+    video, audio, err = attempt(first_with_cookies)
+    if video or not (browser or cookie_file):
         return video, audio, err
-    return attempt(True)
+    if first_with_cookies and _format_dead_end(err):
+        return None, None, err
+    return attempt(not first_with_cookies)
 
 
 def _extract_video_urls(video_id, client_arg, browser, fmt=_VIDEO_FORMAT):
@@ -3191,7 +3326,10 @@ def _extract_video_urls(video_id, client_arg, browser, fmt=_VIDEO_FORMAT):
         cmd += ['--extractor-args', f'youtube:player_client={client_arg}']
     cmd.append(f'https://www.youtube.com/watch?v={video_id}')
     attempts = [cmd]
-    if browser:
+    cookie_file = _ytdlp_cookie_file()
+    if cookie_file:
+        attempts.append(cmd[:3] + ['--cookies', cookie_file] + cmd[3:])
+    elif browser:
         attempts.append(cmd[:3] + ['--cookies-from-browser', browser] + cmd[3:])
     for attempt in attempts:
         try:
@@ -3593,7 +3731,9 @@ def _get_prefetch_pool():
     global _prefetch_pool
     with _prefetch_pool_lock:
         if _prefetch_pool is None:
-            _prefetch_pool = ThreadPoolExecutor(max_workers=4,
+            # Two workers, not four: each extraction makes several YouTube
+            # requests and a four-wide burst is what triggers the bot check.
+            _prefetch_pool = ThreadPoolExecutor(max_workers=2,
                                                 thread_name_prefix='cf-prefetch')
         return _prefetch_pool
 
@@ -3612,8 +3752,15 @@ def prefetch_stream_urls(video_ids):
     ids = [v for v in video_ids if re.fullmatch(r'[A-Za-z0-9_-]{11}', v or '')]
     if not ids:
         return {'urls': []}
+    remaining = _throttle_remaining()
+    if remaining > 0:
+        print(f"[prefetch] skipped ({remaining:.0f}s throttle cooldown)",
+              file=sys.stderr, flush=True)
+        return {'urls': []}
 
     def one(vid):
+        if _throttle_remaining() > 0:
+            return None
         try:
             result = get_stream_url(vid)
         except Exception:

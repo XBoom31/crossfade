@@ -31,6 +31,10 @@ void ui_notify(UiNotifyType type, const std::string &title, const std::string &m
 // so every failed command re-reporting the root cause doesn't spam.
 void ui_notify_backend_error(const BackendError &err);
 
+// Inform (once per incident) that the native stream resolver was refused and
+// playback is coming from the yt-dlp fallback.
+void ui_notify_fallback_resolver();
+
 // Buttons on toasts: set these once at startup. The settings action is what
 // auth-type errors offer ("Open settings").
 void ui_notify_set_open_settings(void (*fn)());

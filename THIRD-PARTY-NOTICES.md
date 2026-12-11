@@ -15,6 +15,7 @@ authoritative.
 | cpp-httplib | `external/httplib.h` | MIT (`external/httplib.LICENSE`) |
 | SQLite | `external/sqlite/` | Public domain |
 | Inter font | `assets/fonts/` | SIL Open Font License 1.1 |
+| yt-dlp-ejs | `runtime/ejs/` | Unlicense AND MIT AND ISC (`runtime/ejs/LICENSE`) |
 
 Any future vendoring (for example QuickJS, MIT) will be listed here with its
 license text next to the source.

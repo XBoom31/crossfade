@@ -21,6 +21,7 @@ struct ResolveTrace
     std::string url_prefix; // scheme+host+path only, never the query
     bool session_hit = false;
     bool session_refreshed = false;
+    bool account = false; // request used the signed-in browser.json cookies
     bool hls = false;
     std::size_t page_bytes = 0;
     std::size_t player_bytes = 0;
@@ -45,6 +46,23 @@ struct StreamResult
     ResolveTrace trace;
 };
 
+// WEB_REMIX player response: formats still need the sig/n challenge solved by
+// the JS runtime before they can be played.
+struct WebStreamResult
+{
+    bool ok = false;
+    std::string url;        // base URL (sig stripped for signatureCipher)
+    std::string sig;        // scrambled signature, empty when not needed
+    std::string sig_param;  // query parameter to receive the solved signature
+    std::string n;          // throttling challenge, empty when not needed
+    std::string player_js_url;
+    std::string error;
+    int itag = 0;
+    std::string mime;
+    int bitrate = 0;
+    ResolveTrace trace;
+};
+
 struct SessionInfo
 {
     bool valid = false;
@@ -56,6 +74,11 @@ struct SessionInfo
 // Resolves one audio stream URL. Thread-safe; callers can hammer it from the
 // prefetch pool.
 StreamResult resolve_audio(const std::string &video_id);
+
+// WEB_REMIX variant that exposes the sig/n challenges instead of requiring
+// VISIONOS' plain URLs. The caller runs the Deno/EJS solver and rewrites the
+// URL. Uses the same signed-in session.
+WebStreamResult resolve_web_stream(const std::string &video_id);
 
 // Song search. Produces the Python backend's track-array JSON (id, title,
 // artist, album, thumbnail_url, duration_sec, url). Returns false to fall back.

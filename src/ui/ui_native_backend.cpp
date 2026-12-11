@@ -4,6 +4,8 @@
 #include "backend/native/innertube.h"
 #include "ui_components.h"
 #include "ui_theme.h"
+#include "ui_notify.h"
+#include "tasks.h"
 #include "ytdlp.h"
 
 #include <algorithm>
@@ -137,6 +139,56 @@ void draw_native_backend_panel(AppState &state)
                 percentile(players, 0.50), percentile(players, 0.95));
     small_hint("Warm resolves reuse the session (cookies + visitor Data); cold ones pay "
                "for the watch-page fetch (~1 s) that opens it.");
+
+    // ---- resolver benchmark ---------------------------------------------
+    ImGui::Dummy(ImVec2(0.0f, m.space_2));
+    ImGui::SeparatorText("Resolver benchmark");
+    small_hint("Live timings from playback. Order used per track: VISIONOS → "
+               "Deno/EJS → Python (yt-dlp).");
+    auto row = [](const char *name, ResolverPath path) {
+        const ResolverPathStats s = resolver_stats(path);
+        const double avg = s.attempts > 0 ? (double)s.total_ms / s.attempts : 0.0;
+        const double rate = s.attempts > 0 ? 100.0 * s.successes / s.attempts : 0.0;
+        ImGui::Text("%-24s %4lld tries   %5.1f%% ok   avg %6.0f ms   last %6lld ms",
+                    name, s.attempts, rate, avg, s.last_ms);
+    };
+    row("VISIONOS (native, no JS)", ResolverPath::Visionos);
+    row("WEB_REMIX + Deno/EJS", ResolverPath::Deno);
+    row("Python + yt-dlp", ResolverPath::Python);
+    if (ui_ghost_button("Reset benchmark", ImVec2(170.0f * m.layout_scale, 0.0f)))
+        resolver_stats_reset();
+
+    const std::string bench_id = !state.current_track_id.empty()
+                                     ? state.current_track_id
+                                     : state.pending_video_id;
+    if (bench_id.empty())
+    {
+        small_hint("Play a track to benchmark the resolvers on demand.");
+    }
+    else
+    {
+        auto bench = [&](const char *label, ResolverPath path) {
+            if (!ui_ghost_button(label, ImVec2(170.0f * m.layout_scale, 0.0f)))
+                return;
+            const std::string id = bench_id;
+            tasks::spawn("resolver-bench", [id, path, label]() {
+                long long ms = 0;
+                std::string error;
+                const bool ok = benchmark_resolve(id, path, ms, error);
+                char message[320];
+                std::snprintf(message, sizeof(message), "%s: %lld ms%s%s",
+                              label, ms, ok ? "" : " — ",
+                              ok ? "" : error.c_str());
+                ui_notify(ok ? UiNotifyType::Info : UiNotifyType::Warning,
+                          "Resolver benchmark", message, 9.0f);
+            });
+        };
+        bench("Benchmark VISIONOS", ResolverPath::Visionos);
+        ImGui::SameLine();
+        bench("Benchmark Deno/EJS", ResolverPath::Deno);
+        ImGui::SameLine();
+        bench("Benchmark Python", ResolverPath::Python);
+    }
 
     // ---- copy as JSON ----------------------------------------------------
     if (ui_ghost_button("Copy traces as JSON", ImVec2(190.0f * m.layout_scale, 0.0f)))

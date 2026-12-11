@@ -1,3 +1,5 @@
 ytmusicapi>=1.11
-yt-dlp[default]>=2025.1.1
+# [default] pulls yt-dlp-ejs, the player-JS challenge solver. YouTube now
+# refuses most music without it ("Requested format is not available").
+yt-dlp[default]>=2026.12.6
 mutagen>=1.47

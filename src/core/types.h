@@ -314,11 +314,12 @@ struct Settings
     // Applied when the backends start (next launch).
     bool low_memory_mode = false;
     // Python backend: spawn the Python helper processes (main/play/prefetch/
-    // meta) and their reader threads. Off by default: the native C++ backend
-    // answers search, browse, streams, lyrics and library writes without any
-    // Python. Spotify import, video sync and Studio analysis still need it.
+    // meta) and their reader threads. On by default: yt-dlp needs a warm
+    // interpreter (a cold one-shot costs ~10 s per uncached track) and the
+    // prefetch worker is what makes the next track start instantly. The native
+    // backend still answers everything it can first.
     // Applied live (the backend threads are stopped or started when toggled).
-    bool python_backend_enabled = false;
+    bool python_backend_enabled = true;
     // Warm start: keep a background instance for instant relaunches. The
     // window may be hidden while the GL context and (per warm_start_mode)
     // backends stay warm. 0 = everything, 1 = main backend only, 2 = UI only.
