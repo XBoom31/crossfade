@@ -157,6 +157,8 @@ jobs:
           cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png "dist/${PKG}/assets-fonts/"
           cp packaging/crossfade.desktop "dist/${PKG}/"
           cp README.md LICENSE "dist/${PKG}/"
+          mkdir -p "dist/${PKG}/runtime"
+          cp -r runtime/ejs "dist/${PKG}/runtime/ejs"
           tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
       - name: Build deb and rpm packages
         if: startsWith(github.ref, 'refs/tags/v')
@@ -173,6 +175,8 @@ jobs:
           mkdir -p "$STAGE/usr/share/crossfade/py"
           cp -r py/cf_backend "$STAGE/usr/share/crossfade/py/"
           cp -r assets/fonts "$STAGE/usr/share/crossfade/assets/"
+          mkdir -p "$STAGE/usr/share/crossfade/runtime"
+          cp -r runtime/ejs "$STAGE/usr/share/crossfade/runtime/ejs"
           cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png "$STAGE/usr/share/crossfade/assets/"
           cp packaging/crossfade.desktop "$STAGE/usr/share/applications/"
           cp assets/crossfade.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/"
@@ -200,6 +204,8 @@ jobs:
           mkdir -p AppDir/usr/share/crossfade/py
           cp -r py/cf_backend AppDir/usr/share/crossfade/py/
           cp -r assets/fonts AppDir/usr/share/crossfade/assets/
+          mkdir -p AppDir/usr/share/crossfade/runtime
+          cp -r runtime/ejs AppDir/usr/share/crossfade/runtime/ejs
           cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png AppDir/usr/share/crossfade/assets/
           cp packaging/crossfade.desktop AppDir/usr/share/applications/
           cp assets/crossfade.svg AppDir/usr/share/icons/hicolor/scalable/apps/
@@ -373,6 +379,8 @@ jobs:
           New-Item -ItemType Directory -Path "$root/share/crossfade/scripts" -Force | Out-Null
           Copy-Item scripts/crossfade-login-helper.py, scripts/crossfade-export-playlist.py "$root/share/crossfade/scripts/"
           Copy-Item assets/fonts "$root/share/crossfade/assets/fonts" -Recurse
+          New-Item -ItemType Directory -Path "$root/share/crossfade/runtime" -Force | Out-Null
+          Copy-Item runtime/ejs "$root/share/crossfade/runtime/ejs" -Recurse
           Copy-Item -Path assets/crossfade-mark-dark-256.png,assets/crossfade-mark-light-256.png -Destination "$root/share/crossfade/assets/"
           Copy-Item win32/crossfade.ico "$root/bin/crossfade.ico"
           Copy-Item README.md, LICENSE "$root/"
