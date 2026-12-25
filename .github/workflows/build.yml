@@ -373,6 +373,7 @@ jobs:
             --root build/slim-ffmpeg/ffmpeg.exe \
             --extra onnxruntime_providers_shared.dll \
             --extra DirectML.dll \
+            --extra SDL3.dll \
             --manifest build/runtime-manifest.json
       - name: Smoke-test bundled FFmpeg
         run: bash packaging/windows/smoke-test-slim-ffmpeg.sh build

@@ -214,6 +214,9 @@ def bundle(roots: Iterable[Path], search_dirs: Iterable[Path], extras: Iterable[
         src = index.get(extra.lower())
         if src is None:
             raise FileNotFoundError(f"extra runtime DLL not found: {extra}")
+        dst = out_dir / src.name
+        if src.resolve() != dst.resolve():
+            shutil.copy2(src, dst)
         add_source(src)
 
     while queue:
