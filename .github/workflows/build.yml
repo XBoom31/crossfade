@@ -323,6 +323,8 @@ jobs:
             mingw-w64-ucrt-x86_64-SDL2
             mingw-w64-ucrt-x86_64-mpv
             mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-nasm
+            make
             curl
       - name: Provision ONNX Runtime
         shell: pwsh
@@ -353,15 +355,27 @@ jobs:
           if-no-files-found: ignore
       - name: Run unit tests
         run: ctest --test-dir build --output-on-failure
+      - name: Build slim FFmpeg runtime
+        run: bash packaging/windows/build-slim-ffmpeg.sh build/slim-ffmpeg build-deps/ffmpeg-slim
       - name: Bundle runtime DLLs
         run: |
-          # UCRT64 ships libmpv's codecs as separate DLLs (avcodec, avformat,
-          # swresample, libass, libplacebo, ...), and libmpv resolves them at
-          # load time. Copy the whole runtime set instead of only the five
-          # DLLs the exe links directly, otherwise mpv fails to start on a
-          # machine without MSYS2 installed.
-          cp /ucrt64/bin/*.dll "$GITHUB_WORKSPACE/build/"
-          cp /ucrt64/bin/ffmpeg.exe "$GITHUB_WORKSPACE/build/"
+          # Walk the PE import closure of the shipped executables instead of
+          # copying every DLL from MSYS2.  The slim FFmpeg directory has
+          # priority so its smaller avcodec/avformat/avfilter DLLs replace the
+          # stock codec stack; runtime-loaded ONNX providers are explicit.
+          python packaging/windows/bundle_runtime.py \
+            --out build \
+            --search build/slim-ffmpeg \
+            --search build \
+            --search /ucrt64/bin \
+            --root build/crossfade.exe \
+            --root build/crossfade-align.exe \
+            --root build/slim-ffmpeg/ffmpeg.exe \
+            --extra onnxruntime_providers_shared.dll \
+            --extra DirectML.dll \
+            --manifest build/runtime-manifest.json
+      - name: Smoke-test bundled FFmpeg
+        run: bash packaging/windows/smoke-test-slim-ffmpeg.sh build
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
