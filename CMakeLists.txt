@@ -303,6 +303,7 @@ set(SOURCES
     src/playback/mpvplayer.cpp
     src/playback/video_surface.cpp
     src/playback/local_audio.cpp
+    src/playback/loudness.cpp
     src/dsp/fft.cpp
     src/dsp/room_eq.cpp
     src/eq/eq_server.cpp
@@ -562,6 +563,14 @@ if(CROSSFADE_BUILD_TESTS)
         src/playback/crossfade.cpp src/core/tunables.cpp src/data/paths.cpp)
     p100_test(test_crossfade)
     add_test(NAME crossfade COMMAND test_crossfade)
+
+    add_executable(test_loudness tests/test_loudness.cpp
+        src/playback/loudness.cpp src/core/tunables.cpp src/data/paths.cpp)
+    p100_test(test_loudness)
+    if(WIN32)
+        target_sources(test_loudness PRIVATE src/core/win_process.cpp)
+    endif()
+    add_test(NAME loudness COMMAND test_loudness)
 
     add_executable(test_search_top tests/test_search_top.cpp
         src/app/search_top.cpp)

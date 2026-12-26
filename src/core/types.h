@@ -230,9 +230,10 @@ struct Settings
     //   1 = Next/Previous + track clicks
     //   2 = all manual track changes (also queue rows)
     int skip_crossfade_scope = 0;
-    // Dynamic loudness smoothing (single-pass ffmpeg loudnorm). The legacy
-    // key/field name is kept for settings.json compatibility; it is not
-    // ReplayGain, album gain, or a measured per-track loudness cache.
+    // Measured EBU R128 track loudness normalization: per-track integrated
+    // loudness + true-peak measurement via ffmpeg ebur128 is cached and
+    // applied as a static gain. The legacy key/field name is kept for
+    // settings.json compatibility.
     bool volume_normalization = false;
     // Trim silent intros through the same lavfi chain (leading silence only:
     // tail trimming needs stream buffering and would delay gapless playback).
@@ -417,9 +418,10 @@ struct Settings
     // the original pitch is preserved.
     bool playback_pitch_follows_speed = false;
 
-    // Equalizer (mpv lavfi `equalizer` chain) + volume normalization. Bands
-    // are user-editable (frequency, gain, Q); the default is the historical
-    // five-band layout. Both compose the single `af` string pushed to mpv.
+    // Equalizer (mpv lavfi `equalizer` chain) + measured loudness
+    // normalization. Bands are user-editable (frequency, gain, Q); the default
+    // is the historical five-band layout. Both compose the single `af` string
+    // pushed to mpv.
     bool eq_enabled = false;
     // Echo effect (mpv lavfi `aecho`): disabled by default. Delay in ms,
     // decay controls how fast repeats fade, and mix is the wet level.

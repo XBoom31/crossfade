@@ -30,6 +30,7 @@
 #include "power.h"
 #include "updater.h"
 #include "discord_rpc.h"
+#include "loudness.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include "imgui_internal.h"
 #include <fstream>
@@ -3235,10 +3236,82 @@ void draw_settings_panel(AppState &state)
                                 &state.settings.playback_pitch_follows_speed,
                                 "When on, speeding up raises the pitch and slowing down lowers it, like a record or tape. Off keeps the original pitch while changing tempo."))
             save = true;
-        if (settings_toggle_row("##vol_norm", "Dynamic loudness smoothing",
+        if (settings_toggle_row("##vol_norm", "Loudness normalization (EBU R128)",
                                 &state.settings.volume_normalization,
-                                "Uses single-pass EBU R128 loudnorm to smooth level differences within each track. This is not ReplayGain or album/track loudness matching, and it does not cache measured LUFS."))
+                                "Measures each track's integrated loudness and true peak with ffmpeg ebur128, caches it, and applies a static per-track gain to the target while respecting the true-peak ceiling. First-time uncached streams are analyzed in the background."))
+        {
             save = true;
+            if (state.settings.volume_normalization && !state.current_track_id.empty())
+            {
+                std::string path = find_cached_audio_path(state.current_track_id);
+                if (path.empty() &&
+                    state.current_track_url.find("://") == std::string::npos)
+                    path = state.current_track_url;
+                if (!path.empty() && !loudness::has_measurement(state.current_track_id, path))
+                {
+                    const std::string id = state.current_track_id;
+                    tasks::spawn("loudness", [id, path]() {
+                        loudness::ensure_measured(id, path);
+                    });
+                }
+            }
+        }
+        if (state.settings.volume_normalization)
+        {
+            float target_lufs = tunable("playback.normalize_i");
+            if (settings_slider_row(
+                    "##loud_target", "Target loudness", &target_lufs, -23.0f, -10.0f,
+                    "%.1f LUFS",
+                    "Measured EBU R128 integrated loudness target. Streaming services "
+                    "commonly use about -14 LUFS; ReplayGain uses about -18 LUFS.",
+                    [](float v) {
+                        char buf[32];
+                        std::snprintf(buf, sizeof(buf), "%.1f LUFS", (double)v);
+                        return std::string(buf);
+                    }))
+            {
+                tunables_set("playback.normalize_i", target_lufs);
+                tunables_save_if_dirty();
+                save = true;
+            }
+            float ceiling = tunable("playback.normalize_tp");
+            if (settings_slider_row(
+                    "##loud_peak", "True-peak ceiling", &ceiling, -6.0f, -0.1f,
+                    "%.1f dBTP",
+                    "Gain is reduced when needed so the measured true peak stays "
+                    "under this ceiling. Typical streaming targets are -1 to -2 dBTP.",
+                    [](float v) {
+                        char buf[32];
+                        std::snprintf(buf, sizeof(buf), "%.1f dBTP", (double)v);
+                        return std::string(buf);
+                    }))
+            {
+                tunables_set("playback.normalize_tp", ceiling);
+                tunables_save_if_dirty();
+                save = true;
+            }
+            if (!loudness::ffmpeg_available())
+                settings_help("ffmpeg was not found, so tracks cannot be measured yet. "
+                              "Install ffmpeg (or bundle ffmpeg.exe) and restart crossfade.");
+            else
+                settings_help("Measurements are cached in the config loudness folder and "
+                              "reused; analysis runs when a track is played or predownloaded.");
+            if (!state.current_track_id.empty())
+            {
+                const loudness::Gain g = loudness::gain_for_track(state.current_track_id);
+                if (g.available)
+                {
+                    char line[192];
+                    std::snprintf(line, sizeof(line),
+                                  "Current track: %.1f LUFS, %.1f dBTP true peak -> "
+                                  "%+.2f dB%s%s",
+                                  g.integrated_lufs, g.true_peak_db, g.gain_db,
+                                  g.peak_limited ? " (peak-limited)" : "",
+                                  g.range_limited ? " (boost/cut-capped)" : "");
+                    settings_help(line);
+                }
+            }
+        }
         if (settings_toggle_row("##skip_silence", "Skip silence",
                                 &state.settings.skip_silence,
                                 "Trim a silent intro so the first note starts immediately. Leaves a short breath of silence so the attack is never clipped."))

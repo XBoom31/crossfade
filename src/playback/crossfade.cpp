@@ -58,26 +58,9 @@ Gains gains(double progress)
     return g;
 }
 
-std::string audio_filter(const Settings &s, const std::string &extra_chain)
+std::string audio_filter(const Settings &s, const std::string &extra_chain,
+                         double loudness_gain_db)
 {
-    std::string af;
-    auto add_str = [&af](const std::string &filter) {
-        if (filter.empty())
-            return;
-        if (!af.empty())
-            af += ',';
-        af += filter;
-    };
-    auto add = [&](const char *filter) { add_str(filter); };
-    if (s.volume_normalization)
-    {
-        char norm[96];
-        std::snprintf(norm, sizeof(norm), "loudnorm=I=%g:TP=%g:LRA=%g",
-                      (double)tunable("playback.normalize_i"),
-                      (double)tunable("playback.normalize_tp"),
-                      (double)tunable("playback.normalize_lra"));
-        af = norm;
-    }
     // Everything that shapes the response goes into one chain. mpv bridges
     // each top-level `af` filter through libavfilter separately, and every
     // bridged filter gets its own executor pool sized to the CPU count: a
@@ -91,6 +74,17 @@ std::string audio_filter(const Settings &s, const std::string &extra_chain)
             chain += ',';
         chain += filter;
     };
+    // Measured track gain first: a static EBU R128 offset, never a dynamic
+    // within-track loudnorm. Faded crossfade decks then only scale it with
+    // mpv's volume ramp.
+    if (s.volume_normalization && std::isfinite(loudness_gain_db) &&
+        std::fabs(loudness_gain_db) >= 0.05)
+    {
+        char gain[64];
+        std::snprintf(gain, sizeof(gain), "volume=volume=%.2fdB",
+                      (double)loudness_gain_db);
+        append_chain(gain);
+    }
     if (s.skip_silence)
     {
         // Leading silence only. `stop_periods` would buffer the whole stream
@@ -157,13 +151,10 @@ std::string audio_filter(const Settings &s, const std::string &extra_chain)
     }
     if (!extra_chain.empty())
         append_chain(extra_chain.c_str());
-    if (!chain.empty())
-    {
-        if (chain.find(',') == std::string::npos)
-            add_str(chain); // a single filter is already one bridge
-        else
-            add_str("lavfi=[" + chain + "]");
-    }
-    return af;
+    if (chain.empty())
+        return std::string();
+    if (chain.find(',') == std::string::npos)
+        return chain; // a single filter is already one bridge
+    return "lavfi=[" + chain + "]";
 }
 } // namespace crossfade

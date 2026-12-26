@@ -25,6 +25,7 @@ A native desktop YouTube Music client written in C++17 — SDL2 + OpenGL + Dear 
 - **Real crossfade and AutoMix.** Two libmpv players blend tracks into each other. Plain crossfade uses the duration you choose; Smart AutoMix adds BPM/key/energy analysis, tempo-matched phrases, bass swap, smart trim fades and safe fallbacks when analysis is missing. Tracks not yet in the local cache skip the blend and start from the top when they become available.
 - **Lyrics you can actually leave on screen.** Word- and syllable-timed lyrics from Unison/Better Lyrics, with line-timed fallbacks, automatic translation/romanization, click-to-seek, a docked panel and a full-screen immersive stage. Optional local ONNX Auto-Sync can align plain lyrics to a track; models are not bundled — put them in the config `models` folder.
 - **Offline is the default.** Played tracks are cached as they stream. Downloads can be managed separately, with an optional cache size cap and least-played eviction. Local audio files can be imported from disk.
+- **Measured loudness normalization.** Optional EBU R128 track normalization measures each track's integrated loudness and true peak with ffmpeg `ebur128`, caches the result, and applies a static gain to your target LUFS while respecting a true-peak ceiling.
 - **Your library.** Likes, saved albums and artists, playlists, history, play stats and local files live in one local SQLite library. YouTube account playlists can be pulled and mirrored back when you opt in. Playlists export to M3U/XSPF/MP3, and Spotify playlists can be imported.
 - **Room correction that measures your room.** Sweep with your phone, save a correction per room/device, and apply it in the player's audio chain. The manual EQ, room EQ, bass/treble tone trim and echo effect all run through the same chain. (PC microphone capture is Linux-only; phone measurement works with the built-in sweep page.)
 - **Party mode from phones.** Run a LAN party queue with a QR code: guests search, paste links and add songs; optional approval, limits and fair round-robin queueing. Optional Cloudflare tunnel for remote guests.
@@ -77,7 +78,7 @@ Or install from a checkout:
 ~/.local/share/crossfade/
 ```
 
-Build dependencies: `cmake`, `g++`, `pkg-config`, `SDL2`, `mpv`/libmpv, `glib2`, `libnotify`, `OpenSSL` (optional native HTTP), Python 3, `curl`.
+Build dependencies: `cmake`, `g++`, `pkg-config`, `SDL2`, `mpv`/libmpv, `glib2`, `libnotify`, `OpenSSL` (optional native HTTP), `ffmpeg` (loudness analysis, Auto-Sync and playlist export), Python 3, `curl`.
 
 ### Signing in
 
@@ -134,6 +135,7 @@ Optional: `scripts/fetch-onnxruntime.sh` (Linux) or `scripts/fetch-onnxruntime.p
 - Sign-in cookies live in `browser.json` in that config folder. They are never logged.
 - **Settings → System → Data transfer** exports/imports selected sections as one portable ZIP, with a safety copy of replaced data on import.
 - The library gets a rolling daily backup (`library-backup-auto.db`); unreadable databases are preserved as `library.db.corrupt-*` before a fresh library is created.
+- Loudness measurements are cached per track in `<config>/loudness/` and invalidated when the cached audio file changes.
 - Lyrics come from Unison/Better Lyrics, LRCLIB, lyrics.ovh and YouTube Music/LyricFind through the native or Python backend; lyrics remain the property of their respective providers.
 - See [SECURITY.md](SECURITY.md) for local credential storage and update-verification details.
 

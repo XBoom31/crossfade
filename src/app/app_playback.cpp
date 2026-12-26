@@ -5,6 +5,7 @@
 #include "mpvplayer.h"
 #include "local_audio.h"
 #include "crossfade.h"
+#include "loudness.h"
 #include "mix_settings.h"
 #include "playback/automix.h"
 #include "power.h"
@@ -32,8 +33,12 @@
 #include <random>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+std::string g_main_deck_track_id;
+std::string g_fade_deck_track_id;
 
 // Cover URL for playback metadata. A list row can draw an album/artist image
 // as a fallback, but the queue entry handed to auto-advance has no such
@@ -282,6 +287,21 @@ void rebuild_queue_from_source()
 }
 
 
+void ensure_track_loudness_async(const std::string &track_id,
+                                 const std::string &audio_path)
+{
+    if (track_id.empty() || audio_path.empty() ||
+        !g_state.settings.volume_normalization)
+        return;
+    if (loudness::has_measurement(track_id, audio_path) ||
+        loudness::measurement_in_flight(track_id))
+        return;
+    tasks::spawn("loudness", [track_id, audio_path]() {
+        loudness::ensure_measured(track_id, audio_path);
+    });
+}
+
+
 void resolve_audio(const std::string &video_id, const std::string &video_url,
                           const std::string &title, const std::string &artist,
                           const std::string &thumb, int expected_duration_sec,
@@ -387,6 +407,11 @@ void resolve_audio(const std::string &video_id, const std::string &video_url,
         }
         req.remote = true;
     }
+    // True loudness normalization needs the measured integrated loudness before
+    // a local/cached track starts. This runs on the resolve worker, so the UI
+    // stays responsive and later plays hit the saved measurement.
+    if (!req.remote && !req.path.empty() && g_state.settings.volume_normalization)
+        loudness::ensure_measured(req.id, req.path);
     {
         std::lock_guard<std::mutex> lock(g_play_queue_mutex);
         g_play_queue.push(std::move(req));
@@ -663,8 +688,23 @@ void predownload_next_track()
 {
     if (power::low_power())
         return;
+    int loudness_scheduled = 0;
     for (const Track &t : upcoming_tracks())
-        background_download(t.id);
+    {
+        const bool downloading = background_download(t.id);
+        if (!downloading && g_state.settings.volume_normalization &&
+            loudness_scheduled < 2)
+        {
+            std::string path = is_local_track_id(t.id) ? t.url
+                                                       : find_cached_audio_path(t.id);
+            if (!path.empty() && !loudness::has_measurement(t.id, path) &&
+                !loudness::measurement_in_flight(t.id))
+            {
+                ensure_track_loudness_async(t.id, path);
+                ++loudness_scheduled;
+            }
+        }
+    }
 }
 
 
@@ -737,8 +777,9 @@ void finalize_recording()
     // the recorder outright, and a truncated or empty file must never reach
     // the cache as a "downloaded" song.
     const int expected_meta_duration = g_recording_expected_duration;
+    const bool measure_loudness = g_state.settings.volume_normalization;
     tasks::spawn("finalize-recording", [temp, path, id, expected_duration,
-                                        expected_meta_duration]() mutable
+                                        expected_meta_duration, measure_loudness]() mutable
                 {
         const double got = probe_audio_file_duration(temp);
         // `expected_duration` comes from the stream mpv just played, so it
@@ -774,7 +815,9 @@ void finalize_recording()
         if (path.empty() || rename(temp.c_str(), path.c_str()) != 0)
             return;
         g_downloads_dirty = true;
-        finalize_recorded_audio(id, path); });
+        finalize_recorded_audio(id, path);
+        if (measure_loudness)
+            loudness::ensure_measured(id, path); });
 }
 
 
@@ -2153,6 +2196,7 @@ void promote_fade_player_to_main()
     g_automix_last_out_speed = -999.0;
 
     g_player.swap(g_fade_player);
+    std::swap(g_main_deck_track_id, g_fade_deck_track_id);
     g_player_raw = g_player.get();
     // Callbacks live on the objects, not the roles: move them with the swap.
     g_player->set_event_callback(g_main_event_cb);
@@ -2247,6 +2291,8 @@ void start_manual_crossfade(const Track &t, int index,
     g_cf.manual = true;
     g_cf.pending = true;
     g_cf.start = std::chrono::steady_clock::now();
+    g_fade_deck_track_id = t.id;
+    ensure_track_loudness_async(t.id, cached_path);
     g_fade_player->play(cached_path);
 
     prefetch_next_track();
@@ -2326,8 +2372,9 @@ void maybe_start_crossfade()
         active_beatmatch && !g_state.settings.audio_exclusive &&
         !power::low_power() && !g_state.settings.playback_pitch_follows_speed;
     static int g_applied_pitch_correction = -1;
-    static std::string g_applied_af;
-    static bool g_af_first = true;
+    // Keyed by the player object, not by deck role: the two MpvPlayer objects
+    // swap roles after every crossfade.
+    static std::unordered_map<MpvPlayer *, std::string> s_applied_af;
     auto apply_audio_chain = [&](bool scaletempo, bool log_chain = false) -> bool {
         const bool pitch_correction =
             scaletempo ? false : !g_state.settings.playback_pitch_follows_speed;
@@ -2338,30 +2385,46 @@ void maybe_start_crossfade()
             ok = g_player->set_pitch_correction(pitch_correction) && ok;
             ok = g_fade_player->set_pitch_correction(pitch_correction) && ok;
         }
-        // Audio filters (normalization + EQ + echo): one chain on both decks.
+        // Audio filters (measured loudness gain + EQ + echo): per-deck chains
+        // because the outgoing and incoming tracks can have different LUFS.
         // SmoothFilterFade adds a gentle warm treble shelf for its short blend.
         const bool warm_filter =
             (g_cf.pending.load() || g_cf.active.load()) && g_cf.automix_active &&
             g_cf.mix_plan.use_warm_filter;
-        std::string af = crossfade::audio_filter(
-            g_state.settings, warm_filter ? "treble=g=-4:f=6500" : std::string());
+        const std::string extra = warm_filter ? "treble=g=-4:f=6500" : std::string();
+        auto gain_for = [&](const std::string &track_id) -> double {
+            if (!g_state.settings.volume_normalization || track_id.empty())
+                return 0.0;
+            const loudness::Gain g = loudness::gain_for_track(track_id);
+            return g.available ? g.gain_db : 0.0;
+        };
+        std::string main_af = crossfade::audio_filter(
+            g_state.settings, extra, gain_for(g_main_deck_track_id));
+        std::string fade_af = crossfade::audio_filter(
+            g_state.settings, extra, gain_for(g_fade_deck_track_id));
         if (scaletempo)
         {
             // Prefer mild scaletempo over scaletempo2 for 0.92x-1.08x BeatMatch.
-            if (!af.empty())
-                af += ",";
-            af += "scaletempo";
+            if (!main_af.empty())
+                main_af += ",";
+            main_af += "scaletempo";
+            if (!fade_af.empty())
+                fade_af += ",";
+            fade_af += "scaletempo";
         }
-        if (g_af_first || af != g_applied_af)
-        {
-            g_af_first = false;
-            g_applied_af = af;
-            ok = g_player->set_af(af) && ok;
-            ok = g_fade_player->set_af(af) && ok;
-        }
+        auto apply_to = [&](MpvPlayer *player, const std::string &af) {
+            auto it = s_applied_af.find(player);
+            if (it == s_applied_af.end() || it->second != af)
+            {
+                s_applied_af[player] = af;
+                ok = player->set_af(af) && ok;
+            }
+        };
+        apply_to(g_player.get(), main_af);
+        apply_to(g_fade_player.get(), fade_af);
         if (log_chain || !ok)
-            automix_log("af chain=\"" + af + "\" pitch_correction=" +
-                        (pitch_correction ? "1" : "0") +
+            automix_log("af chain main=\"" + main_af + "\" fade=\"" + fade_af +
+                        "\" pitch_correction=" + (pitch_correction ? "1" : "0") +
                         " scaletempo=" + (scaletempo ? "1" : "0") +
                         " ok=" + (ok ? "1" : "0"));
         return ok;
@@ -2733,6 +2796,8 @@ void maybe_start_crossfade()
             g_cf.manual = false;
             g_cf.pending = true;
             g_cf.start = std::chrono::steady_clock::now();
+            g_fade_deck_track_id = consumed.id;
+            ensure_track_loudness_async(consumed.id, src);
             s_automix_seek_gen = g_player->seek_generation();
             g_cf.mix_plan = plan;
             g_cf.automix_active = true;
@@ -2903,6 +2968,8 @@ void maybe_start_crossfade()
     g_state.current_track_start_offset = 0.0;
     g_state.automix_active = false;
     g_state.automix_next_title.clear();
+    g_fade_deck_track_id = consumed.id;
+    ensure_track_loudness_async(consumed.id, src);
     const bool af_ok = apply_audio_chain(false, true);
     const bool play_ok = g_fade_player->play(src);
     {
@@ -3148,6 +3215,7 @@ void handle_player_event(const std::string &event, MprisPlayer *mpris)
                 automix_log(sbuf);
             }
             g_player.swap(g_fade_player);
+            std::swap(g_main_deck_track_id, g_fade_deck_track_id);
             g_player_raw = g_player.get();
             // The callbacks live on the MpvPlayer objects, not the
             // roles: move them with the swap or the new main player

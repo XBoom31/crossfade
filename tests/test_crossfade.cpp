@@ -95,16 +95,21 @@ int main()
     Settings s;
     check(crossfade::audio_filter(s).empty(), "filter off");
     s.volume_normalization = true;
-    check(crossfade::audio_filter(s) == "loudnorm=I=-16:TP=-1.5:LRA=11",
-          "filter loudnorm");
-    check(crossfade::audio_filter(s, "treble=g=-4:f=6500") ==
-              "loudnorm=I=-16:TP=-1.5:LRA=11,treble=g=-4:f=6500",
+    check(crossfade::audio_filter(s).empty(),
+          "normalization without a measurement adds no filter");
+    check(crossfade::audio_filter(s, "", -7.25) == "volume=volume=-7.25dB",
+          "measured static loudness gain filter");
+    check(crossfade::audio_filter(s, "treble=g=-4:f=6500", -7.25) ==
+              "lavfi=[volume=volume=-7.25dB,treble=g=-4:f=6500]",
           "warm filter extra chain appended once");
+    check(crossfade::audio_filter(s, "treble=g=-4:f=6500", 0.0) ==
+              "treble=g=-4:f=6500",
+          "warm filter works without loudness gain");
     {
         Settings plain;
-        check(crossfade::audio_filter(plain, "treble=g=-4:f=6500") ==
+        check(crossfade::audio_filter(plain, "treble=g=-4:f=6500", -7.25) ==
                   "treble=g=-4:f=6500",
-              "warm filter works without user filters");
+              "loudness gain ignored when normalization is disabled");
     }
     s.volume_normalization = false;
 
@@ -136,9 +141,10 @@ int main()
           "multi-band eq grouped into one lavfi graph");
 
     s.volume_normalization = true;
-    const std::string both = crossfade::audio_filter(s);
-    check(both.find("loudnorm") == 0, "filter normalization first");
-    check(both.find(",lavfi=[equalizer=f=20.0") != std::string::npos,
+    const std::string both = crossfade::audio_filter(s, "", -6.0);
+    check(both.rfind("lavfi=[volume=volume=-6.00dB,equalizer=f=20.0", 0) == 0,
+          "filter normalization first");
+    check(both.find("volume=volume=-6.00dB,equalizer=") != std::string::npos,
           "filter eq after comma");
 
     // Echo rides in the same filter graph and stays silent while disabled.

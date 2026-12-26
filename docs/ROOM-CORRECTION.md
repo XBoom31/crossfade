@@ -161,7 +161,7 @@ without the EQ trying to "fix" it.
    has a closed form, then coordinate refinement against the exact biquad
    response, restricted to trusted points. Reports the residual RMS before/after.
 8. **Apply** — the band list goes into `settings.room_eq_*` and the existing
-   `crossfade::audio_filter()` emits optional single-pass `loudnorm` (dynamic loudness smoothing, not ReplayGain) `→ volume(preamp)? → equalizer…`.
+   `crossfade::audio_filter()` emits optional measured loudness gain (a static EBU R128 track correction, not dynamic in-track processing) `→ volume(preamp)? → equalizer…`.
 
 ## The QR / HTTPS detail
 

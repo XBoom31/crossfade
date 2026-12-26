@@ -3133,6 +3133,14 @@ int app_run(int argc, char **argv)
                     }
 
                     g_player->play(req.path);
+                    g_main_deck_track_id = req.id;
+                    // Local/cached tracks were measured by the resolve worker.
+                    // For a remote stream, analyze the URL in the background
+                    // (skip very long podcasts/mixes to avoid a second full
+                    // download; those get measured from the cached file later).
+                    if (!req.remote || req.expected_duration_sec <= 0 ||
+                        req.expected_duration_sec <= 1800)
+                        ensure_track_loudness_async(req.id, req.path);
                     // For a normal (non-restore) play, the intent is simply
                     // "play". During a session restore the intent was seeded
                     // from the saved state at startup (and may have been

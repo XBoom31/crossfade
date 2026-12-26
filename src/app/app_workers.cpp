@@ -13,6 +13,7 @@
 #include "writeback.h"
 #include "paths.h"
 #include "discord_rpc.h"
+#include "loudness.h"
 #include "tasks.h"
 #include "power.h"
 
@@ -79,9 +80,12 @@ bool background_download(const std::string &video_id)
         }
     }
     g_bg_download_count.fetch_add(1);
-    tasks::spawn("download", [video_id]()
+    const bool measure_loudness = g_state.settings.volume_normalization;
+    tasks::spawn("download", [video_id, measure_loudness]()
                 {
         std::string path = get_cached_audio_path(video_id);
+        if (!path.empty() && measure_loudness)
+            loudness::ensure_measured(video_id, path);
         g_bg_download_count.fetch_sub(1);
         {
             std::lock_guard<std::mutex> lock(g_download_mutex);

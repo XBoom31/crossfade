@@ -33,6 +33,9 @@ extern AppState g_state;
 extern std::unique_ptr<MpvPlayer> g_player;
 extern MpvPlayer *g_player_raw;
 extern std::unique_ptr<MpvPlayer> g_fade_player;
+// Track ids currently loaded on the main / fade decks (swap with the players).
+extern std::string g_main_deck_track_id;
+extern std::string g_fade_deck_track_id;
 extern MprisPlayer *g_mpris;
 extern std::function<void(const std::string &)> g_main_event_cb;
 extern std::function<void(const std::string &)> g_fade_event_cb;
@@ -205,6 +208,10 @@ void prefetch_hovered_track(const std::string &video_id);
 void prefetch_visible_list_if_aggressive();
 void search_suggest_and_update(const std::string &query, int expect_id);
 void load_lyrics_worker(std::string track_id, int expect_seq, bool force = false);
+// Queue a background EBU R128 measurement for a cached/local audio path when
+// loudness normalization is enabled and no measurement exists yet.
+void ensure_track_loudness_async(const std::string &track_id,
+                                 const std::string &audio_path);
 // Warm the lyrics cache for upcoming queue rows without touching the panel.
 void prefetch_lyrics(const std::vector<std::string> &track_ids);
 // Fetch/cache YouTube chapter markers for a track and publish them for the

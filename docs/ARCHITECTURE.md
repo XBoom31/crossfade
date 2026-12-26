@@ -50,7 +50,8 @@ startup so both paths agree.
 
 - `settings.json` and `session.json` remain small JSON files.
 - Everything user-facing else lives in `library.db` (SQLite + FTS5).
-- Caches (album/artist/lyrics/thumb/audio) are files under the config dir.
+- Caches (album/artist/lyrics/thumb/audio, AutoMix analysis, per-track EBU R128
+  loudness measurements) are files under the config dir.
 - A failed DB open leaves the legacy JSON path active; a failed migration
   backs up the JSON first and retries on the next launch.
 

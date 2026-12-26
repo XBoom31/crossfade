@@ -54,10 +54,14 @@ uncompressed-size sanity checks, not a total-size cap.
 - **No sample-accurate gapless playback.** Consecutive same-album tracks and
   exclusive-output hand-offs load the next file without overlap or trimming,
   but the hand-off is not sample-accurate. The UI says so.
-- **Dynamic loudness smoothing, not ReplayGain.** The "Dynamic loudness
-  smoothing" toggle uses single-pass EBU R128 `loudnorm` to smooth level within
-  each track. There is no ReplayGain tag parsing, per-track LUFS cache or album
-  gain. The setting's legacy JSON key remains `volume_normalization`.
+- **Loudness normalization is track-based and needs ffmpeg.** The toggle
+  measures integrated loudness and true peak with ffmpeg `ebur128`, caches it
+  under `<config>/loudness/`, and applies a static gain limited by the target
+  LUFS/true-peak ceiling (no album gain and no ReplayGain tag parsing). A
+  first-time uncached stream is analyzed in the background, so its gain takes
+  effect once that analysis finishes; long remote streams are measured after
+  they land in the cache. The setting's legacy JSON key remains
+  `volume_normalization`.
 - **Auto-Sync models are not bundled or downloaded.** ONNX Runtime may be
   bundled/linked, but MMS/wav2vec2, vocal-separation and beat models must be
   placed in the config `models` folder; the app reports what is missing.
@@ -148,6 +152,9 @@ Audit hardening pass (`fix/audit-hardening`):
   broad `CreateProcessW` launches, correct argv quoting, owner-only cookie
   exports (`0600` from creation), config directory `0700` on Unix, and
   diagnostics path redaction.
-- Dynamic loudness smoothing label corrected; exclusive/gapless claims made
-  honest; Windows room-EQ auto-switch checkbox hidden; installer SHA-256
-  verification, silent update flag, uninstaller and GPL notices packaging.
+- Replaced single-pass dynamic `loudnorm` with measured EBU R128 track
+  normalization (ffmpeg `ebur128` integrated LUFS + true peak, cached per-track
+  measurements, static gain with true-peak and boost/cut limits, target and
+  ceiling controls). Exclusive/gapless claims made honest; Windows room-EQ
+  auto-switch checkbox hidden; installer SHA-256 verification, silent update
+  flag, uninstaller and GPL notices packaging.
