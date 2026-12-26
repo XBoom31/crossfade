@@ -1179,6 +1179,11 @@ bool is_ui_animating()
     return active;
 }
 
+bool ui_anim_active()
+{
+    return g_ui_animating;
+}
+
 // Page-epoch: bumped whenever the visible page changes (tab switch, search
 // reset). Panel entrance animations use it to decide "replay the intro",
 // which used to be inferred from gaps in the ImGui frame counter. That proxy

@@ -433,6 +433,8 @@ struct UiPageAnim
     }
 };
 bool is_ui_animating();
+// Non-consuming peek for caches that must not freeze a running UI animation.
+bool ui_anim_active();
 // Staggered entrance for custom-drawn library rows (playlists, chips-like
 // lists). The caller draws with ImDrawList, so alpha/dx are returned and
 // applied to the colours and position. `start` is the list reveal timestamp

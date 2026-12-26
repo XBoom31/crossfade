@@ -14,8 +14,11 @@
 #include "paths.h"
 #include "writeback.h"
 
+#include <GL/gl.h>
+
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -670,6 +673,149 @@ static void sidebar_theme_toggle(AppState &state, ImVec2 center, float sidebar_t
         ui_anim_request();
 }
 
+// ---------------------------------------------------------------------------
+// Idle sidebar frame cache.
+//
+// Sidebar widgets/icons are re-submitted on every karaoke frame, even while
+// the pointer is outside the sidebar and nothing it displays changed. Capture
+// the sidebar's composited region once (copy from the frame in a foreground
+// callback, after all windows are drawn) and, while the inputs are unchanged
+// and the pointer is away, draw that texture into the background draw list
+// instead of rebuilding the window. Interaction, popups, keyboard navigation
+// and every visible state change bypass the cache and rebuild live.
+// ---------------------------------------------------------------------------
+#ifndef GL_TEXTURE_BINDING_2D
+#define GL_TEXTURE_BINDING_2D 0x8069
+#endif
+#ifndef GL_SCISSOR_BOX
+#define GL_SCISSOR_BOX 0x0C10
+#endif
+#ifndef GL_SCISSOR_TEST
+#define GL_SCISSOR_TEST 0x0C11
+#endif
+
+struct SidebarCacheSnapshot
+{
+    bool valid = false;
+    GLuint tex = 0;
+    int tex_w = 0, tex_h = 0;
+    int fb_w = 0, fb_h = 0;
+    float scale_x = 1.0f, scale_y = 1.0f;
+    ImVec2 draw_min, draw_max;
+    ImVec2 pos, size;
+    float sidebar_t = 0.0f;
+    float sidebar_w = 0.0f;
+    float rail = 0.0f;
+    UiColors colors;
+    UiMetrics metrics;
+    BackdropSampleInputs backdrop;
+    uint64_t data_sig = 0;
+};
+
+SidebarCacheSnapshot g_side_cache;
+bool g_side_capture_pending = false;
+int g_side_cap_x = 0, g_side_cap_y = 0, g_side_cap_w = 0, g_side_cap_h = 0;
+
+void sidebar_cache_capture_cb(const ImDrawList *, const ImDrawCmd *)
+{
+    if (!g_side_capture_pending || !g_side_cache.tex)
+        return;
+    GLint prev_tex = 0, prev_box[4] = {0, 0, 0, 0};
+    const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_SCISSOR_BOX, prev_box);
+    if (scissor)
+        glDisable(GL_SCISSOR_TEST);
+    glBindTexture(GL_TEXTURE_2D, g_side_cache.tex);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, g_side_cap_x, g_side_cap_y,
+                        g_side_cap_w, g_side_cap_h);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    if (scissor)
+    {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(prev_box[0], prev_box[1], prev_box[2], prev_box[3]);
+    }
+    g_side_capture_pending = false;
+    g_side_cache.valid = true;
+}
+
+bool sidebar_cache_ensure_texture(int w, int h)
+{
+    if (w <= 0 || h <= 0)
+        return false;
+    if (g_side_cache.tex && g_side_cache.tex_w == w && g_side_cache.tex_h == h)
+        return true;
+    if (g_side_cache.tex)
+    {
+        glDeleteTextures(1, &g_side_cache.tex);
+        g_side_cache.tex = 0;
+    }
+    g_side_cache.tex_w = 0;
+    g_side_cache.tex_h = 0;
+    GLint prev_tex = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGenTextures(1, &g_side_cache.tex);
+    glBindTexture(GL_TEXTURE_2D, g_side_cache.tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    if (g_side_cache.tex)
+    {
+        g_side_cache.tex_w = w;
+        g_side_cache.tex_h = h;
+        g_side_cache.valid = false;
+        return true;
+    }
+    return false;
+}
+
+inline uint64_t side_sig_mix(uint64_t h, uint64_t v)
+{
+    v *= 0x9e3779b97f4a7c15ULL;
+    v ^= v >> 29;
+    v *= 0xbf58476d1ce4e5b9ULL;
+    v ^= v >> 32;
+    h ^= v;
+    h *= 0x94d049bb133111ebULL;
+    return h ^ (h >> 31);
+}
+
+uint64_t side_sig_bytes(uint64_t h, const void *data, size_t bytes)
+{
+    const unsigned int char_bits = 8;
+    (void)char_bits;
+    const unsigned char *p = (const unsigned char *)data;
+    for (size_t i = 0; i < bytes; ++i)
+        h = (h ^ (uint64_t)p[i]) * 1099511628211ULL;
+    return h;
+}
+
+uint64_t side_sig_float(uint64_t h, float f)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    return side_sig_mix(h, (uint64_t)bits);
+}
+
+uint64_t side_sig_string(uint64_t h, const std::string &s)
+{
+    h = side_sig_mix(h, (uint64_t)s.size());
+    return side_sig_bytes(h, s.data(), s.size());
+}
+
+bool sidebar_backdrop_same(const BackdropSampleInputs &a, const BackdropSampleInputs &b)
+{
+    return a.tint.x == b.tint.x && a.tint.y == b.tint.y && a.tint.z == b.tint.z &&
+           a.tint.w == b.tint.w && a.visibility == b.visibility &&
+           a.strength == b.strength && a.pulse == b.pulse && a.spin == b.spin &&
+           a.theme == b.theme && a.display_w == b.display_w &&
+           a.display_h == b.display_h && a.accent_fallback == b.accent_fallback &&
+           a.shader == b.shader;
+}
+
 void draw_sidebar(AppState &state)
 {
     const AppLayout l = ui_compute_layout(state, ImGui::GetIO());
@@ -677,6 +823,117 @@ void draw_sidebar(AppState &state)
     const float t = l.sidebar_t;
     const float text_alpha = sidebar_text_alpha(t);
     ensure_youtube_playlists(state);
+    static bool sidebar_yt_collapsed = false;
+    static bool sidebar_my_collapsed = false;
+
+    ImGuiIO &side_io = ImGui::GetIO();
+    const ImVec2 side_mouse = side_io.MousePos;
+    const bool side_mouse_in =
+        side_mouse.x >= l.sidebar_pos.x &&
+        side_mouse.x <= l.sidebar_pos.x + l.sidebar_size.x &&
+        side_mouse.y >= l.sidebar_pos.y &&
+        side_mouse.y <= l.sidebar_pos.y + l.sidebar_size.y;
+    static double s_side_last_mouse_inside = -100.0;
+    const double side_now = ImGui::GetTime();
+    if (side_mouse_in)
+        s_side_last_mouse_inside = side_now;
+    const bool side_pointer_away = !side_mouse_in && side_now - s_side_last_mouse_inside > 0.6;
+    const bool side_popup_open =
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    const bool side_io_busy =
+        side_io.NavActive || ImGui::IsAnyItemActive() ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Middle);
+    const bool side_kbd_busy =
+        ui_kbd::enabled() || ui_kbd::hint_mode() || ui_kbd::popup_open();
+    static const bool side_cache_enabled = []() {
+        const char *v = std::getenv("P100_SIDEBAR_CACHE");
+        return !(v && v[0] == '0' && v[1] == '\0');
+    }();
+    const bool side_cache_allowed =
+        side_cache_enabled && side_pointer_away && !side_popup_open && !side_io_busy &&
+        !side_kbd_busy && !ui_anim_active();
+
+    // Compact signature of everything the sidebar's pixels depend on.
+    uint64_t side_data_sig = 0x243f6a8885a308d3ULL;
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)(int)state.current_tab);
+    side_data_sig = side_sig_mix(side_data_sig, backend_is_guest() ? 1 : 0);
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)state.liked_tracks.size());
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)state.playlists.size());
+    for (const Playlist &pl : state.playlists)
+    {
+        side_data_sig = side_sig_string(side_data_sig, pl.name);
+        side_data_sig = side_sig_mix(side_data_sig, (uint64_t)pl.tracks.size());
+    }
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)state.youtube_playlists.size());
+    for (const YouTubePlaylist &yp : state.youtube_playlists)
+    {
+        side_data_sig = side_sig_string(side_data_sig, yp.id);
+        side_data_sig = side_sig_string(side_data_sig, yp.title);
+        side_data_sig = side_sig_mix(side_data_sig, (uint64_t)yp.count);
+    }
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)state.selected_playlist_index);
+    side_data_sig = side_sig_string(side_data_sig, state.playlists_youtube_id);
+    side_data_sig = side_sig_mix(side_data_sig,
+                                 (uint64_t)(int)state.current_playlist_source.load());
+    side_data_sig = side_sig_mix(side_data_sig, state.youtube_playlists_loading.load() ? 1 : 0);
+    side_data_sig = side_sig_mix(side_data_sig, state.youtube_playlists_loaded ? 1 : 0);
+    side_data_sig = side_sig_mix(side_data_sig, state.playing.load() ? 1 : 0);
+    side_data_sig = side_sig_string(side_data_sig, state.current_track_id);
+    side_data_sig = side_sig_mix(side_data_sig,
+                                 (sidebar_yt_collapsed ? 1u : 0u) |
+                                     (sidebar_my_collapsed ? 2u : 0u));
+    {
+        ImGuiWindow *sw = ImGui::FindWindowByName("##sidebar_scroll");
+        side_data_sig = side_sig_float(side_data_sig, sw ? sw->Scroll.y : 0.0f);
+    }
+    const Settings &ss = state.settings;
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)(int)ss.day_mode);
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)(int)ss.classic_separators);
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)(int)ss.animations);
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)(int)ss.glow_separators);
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)(int)ss.accent_from_cover);
+    side_data_sig = side_sig_mix(side_data_sig, (uint64_t)(int)ss.playlist_pull);
+    side_data_sig = side_sig_float(side_data_sig, ss.ui_scale);
+    side_data_sig = side_sig_float(side_data_sig, ss.ui_text_scale);
+    side_data_sig = side_sig_float(side_data_sig, ss.ui_widget_scale);
+    side_data_sig = side_sig_float(side_data_sig, ss.ui_layout_scale);
+    side_data_sig = side_sig_float(side_data_sig, ss.glow_separator_strength);
+    side_data_sig = side_sig_string(side_data_sig, ss.accent_color);
+
+    const BackdropSampleInputs side_backdrop = ui_backdrop_sample_inputs();
+    const float side_fb_scale_x = side_io.DisplayFramebufferScale.x > 0.0f
+                                      ? side_io.DisplayFramebufferScale.x
+                                      : 1.0f;
+    const float side_fb_scale_y = side_io.DisplayFramebufferScale.y > 0.0f
+                                      ? side_io.DisplayFramebufferScale.y
+                                      : 1.0f;
+    const int side_fb_w = (int)(side_io.DisplaySize.x * side_fb_scale_x);
+    const int side_fb_h = (int)(side_io.DisplaySize.y * side_fb_scale_y);
+    bool side_cache_matches = false;
+    if (g_side_cache.valid && g_side_cache.tex && g_side_cache.fb_w == side_fb_w &&
+        g_side_cache.fb_h == side_fb_h && g_side_cache.scale_x == side_fb_scale_x &&
+        g_side_cache.scale_y == side_fb_scale_y && !side_io.NavActive &&
+        g_side_cache.data_sig == side_data_sig &&
+        g_side_cache.pos.x == l.sidebar_pos.x && g_side_cache.pos.y == l.sidebar_pos.y &&
+        g_side_cache.size.x == l.sidebar_size.x && g_side_cache.size.y == l.sidebar_size.y &&
+        g_side_cache.sidebar_t == t && g_side_cache.sidebar_w == l.sidebar_w &&
+        std::memcmp(&g_side_cache.colors, &ui_c(), sizeof(UiColors)) == 0 &&
+        std::memcmp(&g_side_cache.metrics, &m, sizeof(UiMetrics)) == 0 &&
+        sidebar_backdrop_same(g_side_cache.backdrop, side_backdrop))
+        side_cache_matches = true;
+
+    if (side_cache_allowed && side_cache_matches)
+    {
+        // Same pixels as a live redraw: the sidebar is static (pointer away,
+        // no popups/focus, no state change), so present the captured region.
+        ImGui::GetBackgroundDrawList()->AddImage(
+            (ImTextureID)(intptr_t)g_side_cache.tex, g_side_cache.draw_min,
+            g_side_cache.draw_max, ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f),
+            IM_COL32_WHITE);
+        return;
+    }
 
     ScopedNoMinSize no_min_size;
     ImGui::SetNextWindowPos(l.sidebar_pos);
@@ -907,8 +1164,6 @@ void draw_sidebar(AppState &state)
     // CursorPos.y after each item, so during expand/collapse every row's
     // animated height would otherwise quantize to whole pixels and the rows
     // below would settle then jump.
-    static bool sidebar_yt_collapsed = false;
-    static bool sidebar_my_collapsed = false;
     const ImVec2 side_view_pos = ImGui::GetWindowPos();
     float sidebar_y = ImGui::GetCursorPosY();
     auto sidebar_next_item_y = [&]() {
@@ -1194,6 +1449,57 @@ void draw_sidebar(AppState &state)
 
     dl->Flags = win_saved_flags;
     ImGui::End();
+
+    if (side_cache_allowed)
+    {
+        const int x0 = std::clamp((int)std::floor(l.sidebar_pos.x * side_fb_scale_x), 0,
+                                  side_fb_w);
+        const int x1 = std::clamp((int)std::ceil((l.sidebar_pos.x + l.sidebar_size.x) *
+                                                 side_fb_scale_x),
+                                  0, side_fb_w);
+        const int y_top = std::clamp((int)std::floor(l.sidebar_pos.y * side_fb_scale_y), 0,
+                                     side_fb_h);
+        const int y_bot = std::clamp((int)std::ceil((l.sidebar_pos.y + l.sidebar_size.y) *
+                                                    side_fb_scale_y),
+                                     0, side_fb_h);
+        const int cw = x1 - x0;
+        const int ch = y_bot - y_top;
+        if (cw >= 8 && ch >= 8 && sidebar_cache_ensure_texture(cw, ch))
+        {
+            g_side_cache.valid = false;
+            g_side_cache.fb_w = side_fb_w;
+            g_side_cache.fb_h = side_fb_h;
+            g_side_cache.scale_x = side_fb_scale_x;
+            g_side_cache.scale_y = side_fb_scale_y;
+            g_side_cache.pos = l.sidebar_pos;
+            g_side_cache.size = l.sidebar_size;
+            g_side_cache.sidebar_t = t;
+            g_side_cache.sidebar_w = l.sidebar_w;
+            g_side_cache.rail = l.sidebar_rail ? 1.0f : 0.0f;
+            g_side_cache.colors = ui_c();
+            g_side_cache.metrics = m;
+            g_side_cache.backdrop = side_backdrop;
+            g_side_cache.data_sig = side_data_sig;
+            g_side_cache.draw_min =
+                ImVec2((float)x0 / side_fb_scale_x, (float)y_top / side_fb_scale_y);
+            g_side_cache.draw_max =
+                ImVec2((float)x1 / side_fb_scale_x, (float)y_bot / side_fb_scale_y);
+            g_side_cap_x = x0;
+            g_side_cap_y = side_fb_h - y_bot;
+            g_side_cap_w = cw;
+            g_side_cap_h = ch;
+            g_side_capture_pending = true;
+            ImGui::GetForegroundDrawList()->AddCallback(&sidebar_cache_capture_cb, nullptr);
+        }
+    }
+
+    if (ImGui::IsPopupOpen("##sidebar_playlist_ctx") ||
+        ImGui::IsPopupOpen("##sidebar_yt_ctx"))
+    {
+        // Context menus are popped while the sidebar is live; never leave a
+        // capture pending across an interaction edge.
+        g_side_cache.valid = false;
+    }
 }
 
 static double s_suggest_edit_time = 0.0;
