@@ -257,7 +257,7 @@ std::string source_provider_from_lyrics(const Lyrics &lx)
 {
     if (!lx.source_provider.empty())
         return lx.source_provider;
-    if (!lx.auto_synced && !lx.source.empty() && lx.source != "Crossfade")
+    if (!lx.auto_synced && !lx.source.empty() && lx.source != "crossfade")
         return lx.source;
     return "";
 }
@@ -451,7 +451,7 @@ BOOL CALLBACK find_visible_window_cb(HWND hwnd, LPARAM lp)
 #endif
 
 // Automatic GPU jobs compete with the OpenGL UI on single-GPU systems (e.g.
-// RX550) and drop frames while the Crossfade window is on screen. Yield
+// RX550) and drop frames while the crossfade window is on screen. Yield
 // background helpers to CPU while the window is visible; GPU work resumes
 // when the window is minimized or hidden. Manual Re-sync keeps the chosen EP.
 bool gpu_background_job_should_yield_to_ui()
@@ -480,7 +480,7 @@ Lyrics build_lyrics_from_result(const align::AlignmentResult &res)
     lx.ok = true;
     lx.none = false;
     lx.synced = true;
-    lx.source = "Crossfade";
+    lx.source = "crossfade";
     lx.source_provider = res.source_provider;
     lx.auto_synced = true;
     lx.version = 7;
@@ -561,7 +561,7 @@ void apply_result(AppState &state, const std::string &track_id,
         auto view = std::make_shared<LyricsView>();
         view->track_id = track_id;
         view->lyrics = build_lyrics_from_result(g_state.result);
-        view->lyrics.source = "Crossfade";
+        view->lyrics.source = "crossfade";
         view->lyrics.source_provider = provider;
         view->lyrics.auto_synced = true;
         std::atomic_store(&state.lyrics, std::shared_ptr<const LyricsView>(std::move(view)));
@@ -2540,7 +2540,7 @@ void nudge_result_line(AppState &state, int line_index, int delta_ms)
         align::write_alignment_result(
             g_state.result_out_path, g_state.result_key,
             g_state.result_track_for_file, g_state.result_lyrics_hash,
-            g_state.result_vocal_id, g_state.result_align_id, "Crossfade",
+            g_state.result_vocal_id, g_state.result_align_id, "crossfade",
             g_state.result.source_provider, g_state.result, err);
     }
     if (g_state.applied && state.current_track_id == g_state.result_track)
@@ -2548,7 +2548,7 @@ void nudge_result_line(AppState &state, int line_index, int delta_ms)
         auto view = std::make_shared<LyricsView>();
         view->track_id = g_state.result_track;
         view->lyrics = build_lyrics_from_result(g_state.result);
-        view->lyrics.source = "Crossfade";
+        view->lyrics.source = "crossfade";
         view->lyrics.auto_synced = true;
         if (view->lyrics.source_provider.empty() && g_state.previous_lyrics &&
             g_state.previous_lyrics->track_id == g_state.result_track)

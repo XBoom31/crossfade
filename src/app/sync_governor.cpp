@@ -297,7 +297,7 @@ std::string foreground_process_name(DWORD &pid_out)
 
 void sample_windows(Runtime &rt, Snapshot &snap, const Config &cfg, int device_id)
 {
-    // Foreground fullscreen / system busy. Explicitly ignore when Crossfade
+    // Foreground fullscreen / system busy. Explicitly ignore when crossfade
     // itself owns the foreground window so its own fullscreen views never block.
     DWORD fg_pid = 0;
     const std::string fg_name = foreground_process_name(fg_pid);
@@ -428,7 +428,7 @@ void sample_windows(Runtime &rt, Snapshot &snap, const Config &cfg, int device_i
             snap.idle_seconds = api_idle;
     }
 
-    // CPU load: system-wide minus Crossfade's own share, smoothed over polls.
+    // CPU load: system-wide minus crossfade's own share, smoothed over polls.
     FILETIME idle_ft{}, kernel_ft{}, user_ft{};
     if (GetSystemTimes(&idle_ft, &kernel_ft, &user_ft))
     {

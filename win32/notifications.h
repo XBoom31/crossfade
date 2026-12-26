@@ -25,7 +25,7 @@ struct Toast
 
 // Register the AppUserModelID (display name/icon) and start the delivery
 // worker. `aumid` must match the one used by the Start-menu shortcut /
-// process explicit AUMID, e.g. "Crossfade.Music".
+// process explicit AUMID, e.g. "crossfade.music".
 bool init(const std::string &aumid, const std::string &display_name,
           const std::string &icon_path);
 

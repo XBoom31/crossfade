@@ -126,7 +126,7 @@ int main()
             const TransitionPlan p = plan_transition(in);
             check(p.mode == TransitionMode::SimpleCrossfade &&
                       p.mode != TransitionMode::Gapless,
-                  "low beat confidence falls back to plain Crossfade");
+                  "low beat confidence falls back to plain crossfade");
         }
         {
             PlannerInput in = base;
@@ -136,7 +136,7 @@ int main()
             const TransitionPlan p = plan_transition(in);
             check(p.mode == TransitionMode::SimpleCrossfade &&
                       near(p.duration_sec, 4.0, 1e-6),
-                  "missing analysis with plain disabled falls back to 4.0 s Crossfade");
+                  "missing analysis with plain disabled falls back to 4.0 s crossfade");
         }
         {
             PlannerInput in = base;
@@ -146,7 +146,7 @@ int main()
             const TransitionPlan p = plan_transition(in);
             check(p.mode == TransitionMode::SimpleCrossfade &&
                       near(p.duration_sec, 5.0, 1e-6),
-                  "missing analysis uses configured plain Crossfade");
+                  "missing analysis uses configured plain crossfade");
         }
         {
             PlannerInput in = base;
@@ -157,7 +157,7 @@ int main()
             const TransitionPlan p = plan_transition(in);
             check(p.mode == TransitionMode::SimpleCrossfade &&
                       near(p.duration_sec, 4.0, 1e-6),
-                  "low power fallback is still animated Crossfade (never Gapless)");
+                  "low power fallback is still animated crossfade (never Gapless)");
         }
         {
             PlannerInput in = base;
@@ -166,7 +166,7 @@ int main()
             const TransitionPlan p = plan_transition(in);
             check(p.mode == TransitionMode::SimpleCrossfade &&
                       near(p.duration_sec, 4.0, 1e-6),
-                  "podcast fallback is plain Crossfade, not Gapless");
+                  "podcast fallback is plain crossfade, not Gapless");
         }
         {
             PlannerInput in = base;
@@ -278,7 +278,7 @@ int main()
     // ---- Adaptive profile names, inspector formatters and log ring ----
     {
         check(std::string(mode_name(TransitionMode::Gapless)) == "Gapless" &&
-                  std::string(mode_name(TransitionMode::SimpleCrossfade)) == "Crossfade" &&
+                  std::string(mode_name(TransitionMode::SimpleCrossfade)) == "crossfade" &&
                   std::string(mode_name(TransitionMode::TrimCrossfade)) == "SmartTrimFade" &&
                   std::string(mode_name(TransitionMode::BeatMatch)) == "BeatMatchPhrase" &&
                   std::string(mode_name(TransitionMode::SmoothFilterFade)) == "SmoothFilterFade",

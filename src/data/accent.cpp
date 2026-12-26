@@ -235,7 +235,7 @@ ImVec4 accent_default_color(const Settings &settings)
         have_color = true;
 
     // Local choice only when the system has not told us to use the daily bus.
-    // Crossfade's own accent UI publishes to the bus *before* calling here, so
+    // crossfade's own accent UI publishes to the bus *before* calling here, so
     // changing it in this app still takes effect.
     if (!have_color && !bus_daily && !settings.accent_color.empty())
         have_color = accent_parse_hex(settings.accent_color.c_str(), base);

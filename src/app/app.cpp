@@ -219,7 +219,7 @@ std::mutex g_prefetch_mutex;
 // published through AppState and consumed on the main thread.
 bool g_endless_waiting = false;
 std::string g_endless_seed;
-// Crossfade state and pure decisions live in playback/crossfade.*. The mpv
+// crossfade state and pure decisions live in playback/crossfade.*. The mpv
 // role swap and event handling stay here with the rest of the playback loop.
 crossfade::State g_cf;
 
@@ -1358,7 +1358,7 @@ int app_run(int argc, char **argv)
     {
         char exe_path[MAX_PATH] = {};
         GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
-        notify_init_done = win_notify::init("Crossfade.Music", "Crossfade", exe_path);
+        notify_init_done = win_notify::init("crossfade.music", "crossfade", exe_path);
     }
 #else
     notify_init("crossfade");
@@ -2785,7 +2785,7 @@ int app_run(int argc, char **argv)
             if (g_state.automix_reset_requested.exchange(false))
                 automix_reset_for_interruption();
 
-            // Crossfade: when the current track is about to end, append
+            // crossfade: when the current track is about to end, append
             // the next (cached) one to mpv's playlist so audio-crossfade
             // can overlap the two. Also applies the settings value.
             maybe_start_crossfade();

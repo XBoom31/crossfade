@@ -600,7 +600,7 @@ bool parse_lyrics_json(const std::string &json, Lyrics &out);
 // end >= start, children clamped inside parent bounds. Safe to call repeatedly
 // and on untrusted/unsorted sidecar JSON.
 void sanitize_lyrics_timestamps(Lyrics &out);
-// Display provider name: active local auto-sync shows "Crossfade"; otherwise
+// Display provider name: active local auto-sync shows "crossfade"; otherwise
 // the preserved original provider (source/source_provider).
 std::string lyrics_provider_label(const Lyrics &lx);
 

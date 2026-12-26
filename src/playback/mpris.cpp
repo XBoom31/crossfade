@@ -234,7 +234,7 @@ private:
                                        gpointer user_data)
     {
         if (strcmp(property_name, "Identity") == 0)
-            return g_variant_new_string("Crossfade");
+            return g_variant_new_string("crossfade");
         if (strcmp(property_name, "DesktopEntry") == 0)
             return g_variant_new_string("crossfade");
         if (strcmp(property_name, "CanRaise") == 0)

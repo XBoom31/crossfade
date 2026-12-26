@@ -526,10 +526,10 @@ int main()
                   lyrics_clock::active_line_binary_search(starts, 1000) == 1 &&
                   lyrics_clock::active_line_binary_search(starts, 1250) == 2,
               "binary search active line on monotonic/duplicate starts");
-        check(lyrics_clock::resolve_provider_label(true, false, "Crossfade",
-                                                   "LRCLIB") == "Crossfade",
-              "provider label is Crossfade when auto-synced");
-        check(lyrics_clock::resolve_provider_label(false, true, "Crossfade",
+        check(lyrics_clock::resolve_provider_label(true, false, "crossfade",
+                                                   "LRCLIB") == "crossfade",
+              "provider label is crossfade when auto-synced");
+        check(lyrics_clock::resolve_provider_label(false, true, "crossfade",
                                                    "LRCLIB") == "LRCLIB",
               "provider label restores source_provider on Revert");
 

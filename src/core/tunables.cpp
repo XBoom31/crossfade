@@ -28,7 +28,7 @@ const std::vector<TunableDef> &build_defs()
 {
     static const std::vector<TunableDef> defs = {
         // ---- Playback -------------------------------------------------
-        TUNE("playback.crossfade_cap_fraction", "Playback", "Crossfade cap",
+        TUNE("playback.crossfade_cap_fraction", "Playback", "crossfade cap",
              "Natural crossfade never takes more than this fraction of a track.",
              0.5f, 0.1f, 1.0f),
         TUNE_I("playback.retry_max_doublings", "Playback", "Play retries",

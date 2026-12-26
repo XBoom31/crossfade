@@ -95,7 +95,7 @@ try {
     Write-Host ("  status:   " + $info.PlaybackStatus)
     Write-Host ("  timeline: " + $timeline.Position + " / " + $timeline.EndTime)
 
-    if ($props.Title -ne 'Crossfade Smoke Test') { Fail 'unexpected title' }
+    if ($props.Title -ne 'crossfade Smoke Test') { Fail 'unexpected title' }
     if ($props.Artist -ne 'Platform Test Artist') { Fail 'unexpected artist' }
     if ($props.AlbumTitle -ne 'Platform Test Album') { Fail 'unexpected album' }
     if ($info.PlaybackStatus -ne [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus]::Playing) {

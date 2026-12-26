@@ -245,7 +245,7 @@ bool write_alignment_result(const std::string &lrc_path, const std::string &cach
     json += ",\"vocal_model_id\":\"" + json_escape(vocal_model_id) + "\"";
     json += ",\"karaoke_model_id\":\"" + json_escape(result.karaoke_model_id) + "\"";
     json += ",\"align_model_id\":\"" + json_escape(align_model_id) + "\"";
-    json += ",\"source\":\"" + json_escape(source.empty() ? "Crossfade" : source) + "\"";
+    json += ",\"source\":\"" + json_escape(source.empty() ? "crossfade" : source) + "\"";
     json += ",\"source_provider\":\"" + json_escape(source_provider) + "\"";
     json += ",\"audio_duration_sec\":" + std::to_string(result.audio_duration_sec);
     json += ",\"used_anchor_windows\":" + std::string(result.used_anchor_windows ? "true" : "false");

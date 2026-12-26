@@ -64,7 +64,7 @@ int main()
         check(evaluate(cfg, st, snap, false) == Decision::PausedGame,
               "other-process fullscreen pauses");
         check(!should_pause_for_foreground(true, 4242, 4242),
-              "Crossfade own fullscreen PID is excluded");
+              "crossfade own fullscreen PID is excluded");
         check(should_pause_for_foreground(true, 9001, 4242),
               "another process fullscreen blocks");
         check(!should_pause_for_foreground(false, 9001, 4242),
@@ -75,7 +75,7 @@ int main()
         check(process_name_matches_blocklist("Blender.EXE", cfg.process_blocklist),
               "process blocklist is case-insensitive");
         check(!process_name_matches_blocklist("crossfade.exe", "crossfade.exe"),
-              "blocklist never matches Crossfade itself");
+              "blocklist never matches crossfade itself");
     }
 
     // ---- Judge: manual override bypasses pause/game/load ----
@@ -124,7 +124,7 @@ int main()
               "auto VRAM threshold caps at 2GB");
         snap.cpu_load_pct = 60.0;
         check(evaluate(cfg, st, snap, false) == Decision::PausedLoad,
-              "high non-Crossfade CPU pauses");
+              "high non-crossfade CPU pauses");
         snap.cpu_load_pct = 10.0;
         snap.gpu_load_pct = 70.0;
         check(evaluate(cfg, st, snap, false) == Decision::PausedLoad,

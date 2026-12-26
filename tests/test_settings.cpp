@@ -103,7 +103,7 @@ int main()
         mixsettings::apply_fields_from_json(m, "{\"crossfade_mode\":1,\"crossfade_duration\":7.5}");
         check(m.crossfade_enabled && !m.automix_enabled &&
                   std::fabs(m.crossfade_sec - 7.5f) < 1e-4f,
-              "legacy Crossfade enables plain only");
+              "legacy crossfade enables plain only");
         m = Settings{};
         mixsettings::apply_fields_from_json(m, "{\"crossfade_mode\":2,\"crossfade_duration\":12.36}");
         check(m.crossfade_enabled && m.automix_enabled &&

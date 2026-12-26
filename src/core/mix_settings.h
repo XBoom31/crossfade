@@ -1,7 +1,7 @@
 #pragma once
 
-// AutoMix / plain Crossfade settings: independent gates plus migration from
-// the legacy unified `crossfade_mode` (0 Off, 1 Crossfade, 2 Smart AutoMix)
+// AutoMix / plain crossfade settings: independent gates plus migration from
+// the legacy unified `crossfade_mode` (0 Off, 1 crossfade, 2 Smart AutoMix)
 // and old `crossfade_duration` key.
 
 #include "types.h"

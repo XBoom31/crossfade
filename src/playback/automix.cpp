@@ -125,12 +125,12 @@ const char *mode_name(TransitionMode mode)
     switch (mode)
     {
     case TransitionMode::Gapless: return "Gapless";
-    case TransitionMode::SimpleCrossfade: return "Crossfade";
+    case TransitionMode::SimpleCrossfade: return "crossfade";
     case TransitionMode::TrimCrossfade: return "SmartTrimFade";
     case TransitionMode::BeatMatch: return "BeatMatchPhrase";
     case TransitionMode::SmoothFilterFade: return "SmoothFilterFade";
     }
-    return "Crossfade";
+    return "crossfade";
 }
 
 std::string mix_cache_dir()

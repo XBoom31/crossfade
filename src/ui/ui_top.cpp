@@ -780,7 +780,7 @@ void draw_sidebar(AppState &state)
         {
             const float title_fs = 18.0f * m.text_scale;
             const std::string brand_title =
-                ui_ellipsize(g_ui_fonts.semibold, 18.0f, "Crossfade", max_brand_w);
+                ui_ellipsize(g_ui_fonts.semibold, 18.0f, "crossfade", max_brand_w);
             const float title_line =
                 g_ui_fonts.semibold->CalcTextSizeA(title_fs, FLT_MAX, 0.0f, "Ag").y;
             const float ty = logo_pos.y + (logo_h - title_line) * 0.5f;

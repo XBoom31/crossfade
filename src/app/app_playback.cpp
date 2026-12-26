@@ -2312,7 +2312,7 @@ void maybe_start_crossfade()
     }
 
     // Scaletempo belongs ONLY to a live BeatMatch transition whose incoming
-    // deck actually tempo-shifts. Plain Crossfade and AutoMix fallback keep a
+    // deck actually tempo-shifts. Plain crossfade and AutoMix fallback keep a
     // clean chain (user EQ/normalization/echo only, never scaletempo/bass EQ).
     const bool active_beatmatch =
         (g_cf.pending.load() || g_cf.active.load()) && g_cf.automix_active &&
@@ -2767,7 +2767,7 @@ void maybe_start_crossfade()
         // SimpleCrossfade falls through to the plain crossfade path below.
     }
 
-    // Plain Crossfade path (plain-only, or Smart AutoMix fallback).
+    // Plain crossfade path (plain-only, or Smart AutoMix fallback).
     double cf = 0.0;
     if (automix_feature)
     {
@@ -2815,7 +2815,7 @@ void maybe_start_crossfade()
     NextPick pick;
     if (!select_next_track(false, false, pick))
         return;
-    // Crossfade only plays the next track from the local cache (the
+    // crossfade only plays the next track from the local cache (the
     // predownload worker usually has it ready): playing a resolved remote
     // URL here would bypass the stream-recording machinery and risk the
     // 403s of stale googlevideo links. When it isn't cached yet, the

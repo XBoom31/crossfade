@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Crossfade backend using OAuth.
+"""crossfade backend using OAuth.
 
 Set P100_OAUTH_CLIENT_ID / P100_OAUTH_CLIENT_SECRET (or edit CLIENT_ID /
 CLIENT_SECRET below), or pass --login once to create the token. All command

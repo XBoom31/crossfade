@@ -1423,7 +1423,7 @@ bool run_alignment(const AlignOptions &options, const ProgressCallback &progress
     out.num_speakers = std::max(0, options.num_speakers);
     out.ok = true;
     if (!write_alignment_result(out_path, cache_key, track_id, hash_hex(lyrics_text),
-                                vocal_model_id, align_model_id, "Crossfade",
+                                vocal_model_id, align_model_id, "crossfade",
                                 options.source_provider, out, error))
     {
         out.ok = false;

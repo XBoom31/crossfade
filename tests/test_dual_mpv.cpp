@@ -1,11 +1,11 @@
 // Headless dual-libmpv (ao=null) integration test.
 //
 // Exercises the real MpvPlayer wrapper with two decks and local WAV fixtures:
-//   a) Plain Crossfade: deadline trigger at duration - cf, standby at 0.0 s /
+//   a) Plain crossfade: deadline trigger at duration - cf, standby at 0.0 s /
 //      1.0x with a clean filter chain, gain ramp, EOF swap, single trigger,
 //      and no AutoMix cache/planner work.
 //   b) Smart AutoMix with missing analysis: planner falls back to a plain
-//      Crossfade (never Gapless) and the real decks execute that fallback.
+//      crossfade (never Gapless) and the real decks execute that fallback.
 //   c) Smart AutoMix with valid 120 -> 124 BPM analysis: BeatMatch planner,
 //      standby cueing via play_at + tempo speed, runtime speed ramp-back,
 //      gain ramp and EOF swap.
@@ -297,11 +297,11 @@ bool run_simple_fade(const std::filesystem::path &wav_a,
             }
         }
     }
-    check(triggers == 1, "plain Crossfade triggers exactly once");
+    check(triggers == 1, "plain crossfade triggers exactly once");
     check(trigger_remaining <= cf + 0.06 && trigger_remaining >= cf - 0.35,
-          "plain Crossfade triggers at duration - crossfade_sec");
-    check(fading && active && swapped, "plain Crossfade completed EOF swap");
-    check(!d.main_error && !d.standby_error, "plain Crossfade has no mpv errors");
+          "plain crossfade triggers at duration - crossfade_sec");
+    check(fading && active && swapped, "plain crossfade completed EOF swap");
+    check(!d.main_error && !d.standby_error, "plain crossfade has no mpv errors");
     if (swapped)
     {
         const double s = d.main->get_property_double("speed");
@@ -541,19 +541,19 @@ int main()
     check(write_wav(wav_a, 2.6, 0.0, 440.0), "write short WAV A");
     check(write_wav(wav_b, 2.6, 0.0, 660.0), "write short WAV B");
 
-    // ---- a) Plain Crossfade without AutoMix / cache ----
+    // ---- a) Plain crossfade without AutoMix / cache ----
     {
-        // Settings defaults: plain Crossfade on (5 s default; test uses 0.6 s
+        // Settings defaults: plain crossfade on (5 s default; test uses 0.6 s
         // for a quick fixture), AutoMix off. No planner/cache is consulted.
         Settings plain;
         plain.crossfade_enabled = true;
         plain.crossfade_sec = 0.6f;
-        check(!plain.automix_enabled, "plain Crossfade leaves AutoMix off");
+        check(!plain.automix_enabled, "plain crossfade leaves AutoMix off");
         check(automix::mix_cache_stats().count == 0,
-              "plain Crossfade does not touch mix cache");
+              "plain crossfade does not touch mix cache");
         run_simple_fade(wav_a, wav_b, plain.crossfade_sec);
         check(automix::mix_cache_stats().count == 0,
-              "plain Crossfade left mix cache empty");
+              "plain crossfade left mix cache empty");
     }
 
     // ---- b) AutoMix missing analysis -> 4 s (clamped) plain fallback ----

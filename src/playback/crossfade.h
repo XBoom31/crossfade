@@ -7,7 +7,7 @@
 #include <chrono>
 #include <string>
 
-// Crossfade state and pure decisions. The mpv handoff itself stays in the app
+// crossfade state and pure decisions. The mpv handoff itself stays in the app
 // loop for now: moving it would require threading a large set of playback
 // callbacks through this module, which is a behavior-risk refactor rather
 // than the testable extraction this file is for.

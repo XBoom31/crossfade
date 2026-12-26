@@ -2734,13 +2734,13 @@ void draw_settings_panel(AppState &state)
         {
             SettingsCard card("AutoMix (AI)",
                               "Beat-matched, phase-aligned transitions using local audio analysis. "
-                              "Falls back to the plain Crossfade in Playback when analysis is missing.",
+                              "Falls back to the plain crossfade in Playback when analysis is missing.",
                               UiIcon::Equalizer);
             const bool low_power = power::low_power();
             if (settings_toggle_row("##automix_enabled", "Enable Smart AutoMix",
                                     &state.settings.automix_enabled,
                                     "Plans beat-matched, phase-aligned transitions from cached BPM/key/energy analysis. "
-                                    "When off (or when analysis is unavailable), playback uses the plain Crossfade only."))
+                                    "When off (or when analysis is unavailable), playback uses the plain crossfade only."))
             {
                 save = true;
                 state.repaint_requested = true;
@@ -2750,7 +2750,7 @@ void draw_settings_panel(AppState &state)
                 ui_push_small();
                 ImGui::TextColored(ui_c().text_muted, "%s",
                                    "Low power mode: Smart AutoMix analysis/planning is paused; "
-                                   "transitions fall back to the plain Crossfade.");
+                                   "transitions fall back to the plain crossfade.");
                 ImGui::PopFont();
             }
             settings_group_label("Transition");
@@ -2961,7 +2961,7 @@ void draw_settings_panel(AppState &state)
             if (settings_slider_int_row(
                     "##auto_sync_cpu_pct", "CPU backoff threshold",
                     &state.settings.auto_sync_cpu_pct, 5, 100, "%d%%",
-                    "Pause automatic sync when non-Crossfade CPU load is above this.",
+                    "Pause automatic sync when non-crossfade CPU load is above this.",
                     [](int v) { return std::to_string(v) + "%"; }))
                 save = true;
             if (settings_slider_int_row(
@@ -3020,9 +3020,9 @@ void draw_settings_panel(AppState &state)
             else if (dml_ok)
             {
                 ep_status = ep_sel == 0
-                                ? "Auto: DirectML when available; automatic background sync uses CPU while the Crossfade window is visible."
+                                ? "Auto: DirectML when available; automatic background sync uses CPU while the crossfade window is visible."
                                 : (ep_sel == 2
-                                       ? "DirectML for background sync when the Crossfade window is minimized/hidden; CPU while the UI is visible to avoid frame drops."
+                                       ? "DirectML for background sync when the crossfade window is minimized/hidden; CPU while the UI is visible to avoid frame drops."
                                        : "CPU execution provider.");
             }
             else if (ep_sel == 1)
@@ -3123,7 +3123,7 @@ void draw_settings_panel(AppState &state)
 
     if (s_settings_category == SC_PLAYBACK)
     {
-        SettingsCard card("Playback", "Crossfade, controls and audio.", UiIcon::Play);
+        SettingsCard card("Playback", "crossfade, controls and audio.", UiIcon::Play);
 
         settings_group_label("Controls");
         if (settings_toggle_row("##single_click_play", "Single-click plays tracks",
@@ -3141,22 +3141,22 @@ void draw_settings_panel(AppState &state)
             save = true;
         }
 
-        settings_group_label("Crossfade");
-        if (settings_toggle_row("##crossfade_enabled", "Plain Crossfade",
+        settings_group_label("crossfade");
+        if (settings_toggle_row("##crossfade_enabled", "Plain crossfade",
                                 &state.settings.crossfade_enabled,
                                 "Blend the end of one track into the beginning of the next. "
-                                "Plain Crossfade bypasses AutoMix planning, analysis caches, tempo filters and bass-swap EQ."))
+                                "Plain crossfade bypasses AutoMix planning, analysis caches, tempo filters and bass-swap EQ."))
             save = true;
-        if (settings_slider_row("##crossfade", "Crossfade length",
+        if (settings_slider_row("##crossfade", "crossfade length",
                                 &state.settings.crossfade_sec, 1.0f, 12.0f, "%.1f s",
                                 "Length of the plain end-of-track blend. Also used as the AutoMix fallback duration; "
-                                "if Plain Crossfade is off, Smart AutoMix falls back to 4.0 s.",
+                                "if Plain crossfade is off, Smart AutoMix falls back to 4.0 s.",
                                 [](float v) { return std::to_string(v).substr(0, 4) + " s"; }))
             save = true;
         if (state.settings.automix_enabled)
-            settings_help("Smart AutoMix is active in Settings -> AI Features. This plain Crossfade "
-                          "remains its fallback (4.0 s when Plain Crossfade is off).");
-        if (settings_toggle_row("##skip_fade", "Crossfade manual skips",
+            settings_help("Smart AutoMix is active in Settings -> AI Features. This plain crossfade "
+                          "remains its fallback (4.0 s when Plain crossfade is off).");
+        if (settings_toggle_row("##skip_fade", "crossfade manual skips",
                                 &state.settings.skip_crossfade_enabled,
                                 "Blend into the target track when you press Next or Previous, if it is already downloaded."))
             save = true;

@@ -28,7 +28,7 @@ namespace
 {
 
 constexpr const wchar_t *kWindowClass = L"CrossfadeWinPlatformSmoke";
-constexpr const char *kAumid = "Crossfade.Smoke";
+constexpr const char *kAumid = "crossfade.Smoke";
 
 struct Options
 {
@@ -129,7 +129,7 @@ int main(int argc, char **argv)
     HWND window = nullptr;
     char exe_path[MAX_PATH] = {};
     GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
-    const bool notify_ok = win_notify::init(kAumid, "Crossfade Smoke Test", exe_path);
+    const bool notify_ok = win_notify::init(kAumid, "crossfade Smoke Test", exe_path);
 
     window = create_window();
     if (!window)
@@ -147,7 +147,7 @@ int main(int argc, char **argv)
     {
         MediaSessionState state;
         state.track_id = "smoke-track-1";
-        state.title = "Crossfade Smoke Test";
+        state.title = "crossfade Smoke Test";
         state.artist = "Platform Test Artist";
         state.album = "Platform Test Album";
         state.art = options.art;

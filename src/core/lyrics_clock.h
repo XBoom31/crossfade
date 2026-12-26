@@ -135,17 +135,17 @@ struct ProgressLatch
 };
 
 // Provider label resolution: active auto-synced lyrics always display
-// "Crossfade"; reverting restores the preserved original provider. Header
+// "crossfade"; reverting restores the preserved original provider. Header
 // inline so lightweight parser-only targets do not need lyrics_clock.cpp.
 inline std::string resolve_provider_label(bool auto_synced, bool reverted,
                                           const std::string &source,
                                           const std::string &source_provider)
 {
     if (auto_synced && !reverted)
-        return "Crossfade";
+        return "crossfade";
     if (reverted && !source_provider.empty())
         return source_provider;
-    if (!source_provider.empty() && source == "Crossfade")
+    if (!source_provider.empty() && source == "crossfade")
         return source_provider;
     if (!source.empty())
         return source;

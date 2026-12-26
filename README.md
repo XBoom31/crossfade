@@ -663,7 +663,7 @@ memory/PSS, cache sizes, current app/playback state, the recent app log,
 backend log tail and the newest crash log. **Detailed diagnostics history** can
 be toggled off to keep only the on-demand system snapshot.
 
-Crossfade keeps your local library in a single SQLite database with full-text search. Likes,
+crossfade keeps your local library in a single SQLite database with full-text search. Likes,
 playlists, play counts, history, saved albums/artists, the queue, and downloaded-track metadata
 live in `library.db`;
 `settings.json` and `session.json` stay small JSON files. On first launch, existing JSON data
@@ -1023,7 +1023,7 @@ tracks.
 | UI layout constants and function declarations | `src/ui/ui.h` |
 | Backend process management, JSON parsing, audio cache | `src/net/ytdlp.h`, `src/net/ytdlp.cpp` |
 | mpv wrapper | `src/playback/mpvplayer.h`, `src/playback/mpvplayer.cpp` |
-| Crossfade state, fade decisions, gain ramp, audio filters | `src/playback/crossfade.h`, `src/playback/crossfade.cpp` |
+| crossfade state, fade decisions, gain ramp, audio filters | `src/playback/crossfade.h`, `src/playback/crossfade.cpp` |
 | Top bar / navigation / search | `src/ui/ui_top.cpp` |
 | Track lists and context menu | `src/ui/ui_main.cpp` |
 | Album and artist pages | `src/ui/ui_album.cpp`, `src/ui/ui_artists.cpp` |
@@ -1149,7 +1149,7 @@ videos — is the same portable C++/Python code running on both.
 | Need to report a crash | **Settings → Diagnostics → Copy diagnostics** (includes the recent log and library status); local crash files are `crash-*.log` / `crash-*.dmp` in the config folder |
 | Media keys / `playerctl` don't work | Needs a running D-Bus session; `playerctl -l` should list crossfade |
 | Songs start slowly | Enable **Settings → YouTube Music → Fast stream resolve** and update `yt-dlp` |
-| Crossfade doesn't happen | Both tracks must be playable; uncached skips switch instantly by design. Check the crossfade duration and **Crossfade manual skips** |
+| crossfade doesn't happen | Both tracks must be playable; uncached skips switch instantly by design. Check the crossfade duration and **crossfade manual skips** |
 | Cache is huge | **Settings → Download Cache**: set a cap or **Clear cache** |
 | Lyrics are out of sync | **Settings → Lyrics → Timing offset** |
 | OAuth token rejected | Delete `browseroauth.json`, re-run the OAuth login, restart |

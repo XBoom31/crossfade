@@ -57,7 +57,7 @@ All notable changes to crossfade are documented here.
   exact word/syllable layout pixels with tight monotonic smoothing, active
   word lift and UTF-8-safe glyph rendering.
 - **Responsive Auto-Sync.** Automatic background GPU sync now yields to CPU
-  while the Crossfade window is open/visible, keeping UI frames smooth; GPU
+  while the crossfade window is open/visible, keeping UI frames smooth; GPU
   work resumes when the window is minimized or hidden. Fixed the synced-count
   indicator and propagated the selected execution provider to AutoMix
   analysis jobs.
@@ -100,7 +100,7 @@ All notable changes to crossfade are documented here.
   lifted into the top-right slot. Page headings now live in the scrolling
   content instead of the toolbar.
 - **Smooth sidebar morph.** Collapsing and expanding the sidebar (S, Ctrl+B,
-  or click the Crossfade logo) animates the width, centered icons and active
+  or click the crossfade logo) animates the width, centered icons and active
   pill, fading section labels, folding playlist sections and gliding the
   footer toggle/settings controls. Scrolled rails reset cleanly to the top.
 - **Browser-style navigation history.** Back/Forward track a 50-entry cursor
@@ -174,7 +174,7 @@ All notable changes to crossfade are documented here.
 
 ### Fixes
 
-- MPRIS reports the Crossfade identity and spec-correct album art.
+- MPRIS reports the crossfade identity and spec-correct album art.
 
 ## 0.7.5 - 2026-12-10
 
@@ -333,7 +333,7 @@ All notable changes to crossfade are documented here.
 
 ## 0.7.0 - 2026-12-04
 
-### Crossfade
+### crossfade
 
 - Songs no longer hard-cut at the end of a track when the next one has not
   been downloaded yet. Tracks appended by endless radio are now predownloaded,
@@ -1076,7 +1076,7 @@ the backend reliability fixes from 2026-11-22.
 
 ### Changed
 
-- Crossfade visuals now switch the bottom bar metadata, progress, lyrics and
+- crossfade visuals now switch the bottom bar metadata, progress, lyrics and
   backdrop around the visual midpoint. The volume slider stays at the user
   volume instead of showing the temporary fade gain.
 - Added the optional **Smooth backdrop shader**: one full-screen pass with

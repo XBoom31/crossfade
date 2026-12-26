@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Crossfade backend using browser-cookie authentication.
+"""crossfade backend using browser-cookie authentication.
 
 Create the cookie file once with `ytmusicapi browser`. Without a usable file the
 backend starts in guest mode (public browsing; account commands ask the user to

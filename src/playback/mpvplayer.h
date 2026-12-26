@@ -53,7 +53,7 @@ public:
     // Used to save streamed audio into the offline cache without a second
     // download.
     bool set_stream_record(const std::string &path);
-    // Crossfade length in seconds for playlist transitions (0 disables).
+    // crossfade length in seconds for playlist transitions (0 disables).
     bool set_crossfade(double seconds);
     // True if a seek landed outside the demuxer cache since the current
     // file was loaded: mpv then skips stream data, which punches a hole in

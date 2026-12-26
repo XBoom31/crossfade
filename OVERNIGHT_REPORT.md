@@ -57,7 +57,7 @@ Implemented in `src/playback/automix.{h,cpp}`, `crossfade.{h,cpp}`, `app_playbac
 - Structure segmentation: 15-d frame features (12 chroma + energy + vocal + spectral centroid, constant dims zeroed, unit-normalised), Foote checkerboard novelty with Gaussian kernel, peak thresholds and downbeat snapping; labels intro/body/breakdown/outro. Fixes cancellation bug in initial novelty kernel.
 - Drum-suppressed chroma key: per-bin temporal median harmonic estimate minus 1.6× per-frame broadband percussive floor; returns key/Camelot.
 - Vocal clash: `vocal_clash_score_at` from outgoing last-vocal / incoming first-vocal overlap; planner slides fade to outgoing vocal tail, shortens overlap, or sets `use_vocal_dip`.
-- Adaptive profiles: `Gapless` (explicit guardrails only: same-album consecutive / exclusive audio), `SmartTrimFade` (`TrimCrossfade`), `BeatMatchPhrase` (`BeatMatch`), `SmoothFilterFade`, plain `Crossfade` fallback. Low beat confidence and missing/pending/stale/invalid analysis now fall back to **plain Crossfade** (configured plain duration, or 4.0 s default when plain disabled); never silent Gapless. Planner sanitizes NaN/inf inputs and cues.
+- Adaptive profiles: `Gapless` (explicit guardrails only: same-album consecutive / exclusive audio), `SmartTrimFade` (`TrimCrossfade`), `BeatMatchPhrase` (`BeatMatch`), `SmoothFilterFade`, plain `crossfade` fallback. Low beat confidence and missing/pending/stale/invalid analysis now fall back to **plain crossfade** (configured plain duration, or 4.0 s default when plain disabled); never silent Gapless. Planner sanitizes NaN/inf inputs and cues.
 - Runtime: `RuntimeMixState` adds vocal-pocket outgoing gain bell (~−3.4 dB at midpoint when `use_vocal_dip`) and `warm_filter`; outgoing/incoming gains multiplied in the dual-deck ramp. `SmoothFilterFade` appends `treble=g=-4:f=6500` warm shelf to the audio filter chain during the blend (cleared after swap).
 - Optional Signalsmith Stretch stem bridge remains default OFF/disabled (`use_stem_bridge=false`); not downloaded because overnight download allowance was limited to ORT DirectML + Beat This model.
 
@@ -93,7 +93,7 @@ Test matrix:
 - DRM/ORT warnings: only benign ORT `VerifyEachNodeIsAssignedToAnEp` shape-op notice; no test failures.
 
 Hardening fixes found by audit/fuzz:
-- Planner guardrails: NaN/inf BPM, confidence, duration, mix/vocal cues, energy curves sanitized; finite fallback plan guaranteed. Low-confidence fallback corrected to plain Crossfade.
+- Planner guardrails: NaN/inf BPM, confidence, duration, mix/vocal cues, energy curves sanitized; finite fallback plan guaranteed. Low-confidence fallback corrected to plain crossfade.
 - Parser/cache: rejects non-finite numeric fields; truncations and 400 deterministic byte mutations parsed safely/rejected with no crash; stale analyzer-schema and corrupt mix sidecars rejected by `load_cached_mix_analysis`/`mix_cache_contains`.
 - Strict GPU rejection for mix-analyze (`--beat-backend dsp`, `--ep cpu`, missing model, DML unavailable) and `--require-gpu` cache bypass.
 - Sparse Beat This Mel filterbank (~15× fewer filter multiply-adds; real-track total 14.4 s → 12.0 s).
