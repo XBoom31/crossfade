@@ -1,5 +1,7 @@
 #define IDI_APPICON 101
 #define IDI_APPICON_LIGHT 102
+#define IDI_TRAYICON 103
 IDI_APPICON ICON "crossfade.ico"
 IDI_APPICON_LIGHT ICON "crossfade-light.ico"
+IDI_TRAYICON ICON "crossfade-tray.ico"
 1 24 "crossfade.manifest"

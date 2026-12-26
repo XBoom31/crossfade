@@ -671,6 +671,10 @@ bool apply(const Target &target, const std::string &stage_dir,
                      target.root + "/assets/crossfade-mark-dark-256.png", false);
             add_file("assets/crossfade-mark-light-256.png",
                      target.root + "/assets/crossfade-mark-light-256.png", false);
+            add_file("assets/crossfade-logo-dark-860.png",
+                     target.root + "/assets/crossfade-logo-dark-860.png", false);
+            add_file("assets/crossfade-logo-light-860.png",
+                     target.root + "/assets/crossfade-logo-light-860.png", false);
         }
         else // Prefix
         {
@@ -691,6 +695,10 @@ bool apply(const Target &target, const std::string &stage_dir,
                      share + "/assets/crossfade-mark-dark-256.png", false);
             add_file("assets/crossfade-mark-light-256.png",
                      share + "/assets/crossfade-mark-light-256.png", false);
+            add_file("assets/crossfade-logo-dark-860.png",
+                     share + "/assets/crossfade-logo-dark-860.png", false);
+            add_file("assets/crossfade-logo-light-860.png",
+                     share + "/assets/crossfade-logo-light-860.png", false);
             add_file("crossfade.desktop",
                      target.root + "/share/applications/crossfade.desktop", false);
         }

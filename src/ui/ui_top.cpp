@@ -745,50 +745,86 @@ void draw_sidebar(AppState &state)
     const float mark_cx = mixf(collapsed_mark_cx, expanded_mark_cx, t);
     const ImVec2 m0(mark_cx - mark * 0.5f, logo_pos.y + (logo_h - mark) * 0.5f);
     const ImVec2 m1(m0.x + mark, m0.y + mark);
+    const std::string brand_dir = p100_asset_dir();
+    auto brand_texture = [&](const char *file) {
+        TextureInfo tex = texture_local_file(brand_dir + file);
+        if (tex.id == 0)
+            tex = texture_local_file(brand_dir + "/fonts" + file);
+        return tex;
+    };
+    if (brand_hover)
     {
-        const std::string dir = p100_asset_dir();
-        const char *file =
-            light ? "/crossfade-mark-light-256.png" : "/crossfade-mark-dark-256.png";
-        TextureInfo brand_tex = texture_local_file(dir + file);
-        if (brand_tex.id == 0)
-            brand_tex = texture_local_file(dir + "/fonts" + file);
-        if (brand_hover)
-        {
-            const ImVec2 mc((m0.x + m1.x) * 0.5f, (m0.y + m1.y) * 0.5f);
-            dl->AddCircleFilled(mc, mark * 0.64f, ui_accent_u32(0.14f), 28);
-        }
-        if (brand_tex.id != 0)
-        {
-            dl->AddImageRounded((ImTextureID)(intptr_t)brand_tex.id, m0, m1,
-                                ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE,
-                                mark * 0.24f);
-        }
-        else
-        {
-            dl->AddRectFilled(m0, m1, ui_accent_u32(1.0f), mark * 0.24f);
-            ui_draw_icon(dl, UiIcon::Equalizer,
-                         ImVec2((m0.x + m1.x) * 0.5f, (m0.y + m1.y) * 0.5f),
-                         mark * 0.48f, ui_col(ui_c().on_accent), 1.6f);
-        }
+        const ImVec2 mc((m0.x + m1.x) * 0.5f, (m0.y + m1.y) * 0.5f);
+        dl->AddCircleFilled(mc, mark * 0.64f, ui_accent_u32(0.14f), 28);
     }
+
+    // Expanded sidebar: the horizontal lockup (mark + wordmark) replaces the
+    // old rail mark plus separate "crossfade" text. The PNG is 860x200 (4.3:1),
+    // so keep that aspect and fit it inside the available sidebar width.
     if (text_alpha > 0.01f)
     {
+        const char *file =
+            light ? "/crossfade-logo-light-860.png" : "/crossfade-logo-dark-860.png";
+        TextureInfo brand_tex = brand_texture(file);
         const float slide = -6.0f * m.layout_scale * (1.0f - text_alpha);
-        const float tx = m1.x + m.space_2 + 2.0f * m.layout_scale + slide;
-        const float max_brand_w = std::max(0.0f, (wp.x + ws.x - pad) - tx);
-        if (max_brand_w > 10.0f)
+        const float x0 = logo_pos.x + m.space_1 * 0.5f + slide;
+        const float max_w = std::max(0.0f, (wp.x + ws.x - pad) - x0);
+        const float aspect = 860.0f / 200.0f;
+        float h = std::min(logo_h, 34.0f * m.layout_scale);
+        float w = h * aspect;
+        if (w > max_w && max_w > 1.0f)
         {
+            w = max_w;
+            h = w / aspect;
+        }
+        const ImVec2 p0(x0, logo_pos.y + (logo_h - h) * 0.5f);
+        const ImVec2 p1(p0.x + w, p0.y + h);
+        if (brand_tex.id != 0)
+        {
+            dl->PushClipRect(ImVec2(wp.x, wp.y),
+                             ImVec2(wp.x + ws.x, wp.y + l.header_h), true);
+            dl->AddImage((ImTextureID)(intptr_t)brand_tex.id, p0, p1,
+                         ImVec2(0, 0), ImVec2(1, 1),
+                         IM_COL32(255, 255, 255, (int)(text_alpha * 255.0f)));
+            dl->PopClipRect();
+        }
+        else if (max_w > 10.0f)
+        {
+            // Fallback if the bundled logo image is missing.
             const float title_fs = 18.0f * m.text_scale;
             const std::string brand_title =
-                ui_ellipsize(g_ui_fonts.semibold, 18.0f, "crossfade", max_brand_w);
+                ui_ellipsize(g_ui_fonts.semibold, 18.0f, "crossfade", max_w);
             const float title_line =
                 g_ui_fonts.semibold->CalcTextSizeA(title_fs, FLT_MAX, 0.0f, "Ag").y;
             const float ty = logo_pos.y + (logo_h - title_line) * 0.5f;
-            dl->PushClipRect(ImVec2(wp.x, wp.y), ImVec2(wp.x + ws.x, wp.y + l.header_h),
-                             true);
-            dl->AddText(g_ui_fonts.semibold, title_fs, ImVec2(tx, ty),
-                        ui_with_alpha(ui_text_u32(), text_alpha), brand_title.c_str());
+            dl->PushClipRect(ImVec2(wp.x, wp.y),
+                             ImVec2(wp.x + ws.x, wp.y + l.header_h), true);
+            dl->AddText(g_ui_fonts.semibold, title_fs, ImVec2(x0, ty),
+                        ui_with_alpha(ui_text_u32(), text_alpha),
+                        brand_title.c_str());
             dl->PopClipRect();
+        }
+    }
+
+    // Collapsed rail: the standalone mark fades in as the sidebar shrinks.
+    const float rail_alpha = 1.0f - text_alpha;
+    if (rail_alpha > 0.01f)
+    {
+        const char *file =
+            light ? "/crossfade-mark-light-256.png" : "/crossfade-mark-dark-256.png";
+        TextureInfo mark_tex = brand_texture(file);
+        if (mark_tex.id != 0)
+        {
+            dl->AddImage((ImTextureID)(intptr_t)mark_tex.id, m0, m1,
+                         ImVec2(0, 0), ImVec2(1, 1),
+                         IM_COL32(255, 255, 255, (int)(rail_alpha * 255.0f)));
+        }
+        else
+        {
+            dl->AddRectFilled(m0, m1, ui_accent_u32(rail_alpha), mark * 0.24f);
+            ui_draw_icon(dl, UiIcon::Equalizer,
+                         ImVec2((m0.x + m1.x) * 0.5f, (m0.y + m1.y) * 0.5f),
+                         mark * 0.48f, ui_col(ui_c().on_accent), 1.6f);
         }
     }
 

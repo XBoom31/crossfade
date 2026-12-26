@@ -39,9 +39,8 @@ namespace tray_icon
 {
 namespace
 {
-// Resource ids from win32/crossfade.rc (same variants the window chrome uses).
-constexpr int kAppIcon = 101;
-constexpr int kAppIconLight = 102;
+// Resource id from win32/crossfade.rc: the flat mark sized for the tray.
+constexpr int kTrayIcon = 103;
 
 constexpr UINT kMsgTray = WM_APP + 100;
 constexpr UINT kMsgUpdate = WM_APP + 101;
@@ -99,31 +98,14 @@ std::string describe_error(DWORD code)
     return message;
 }
 
-bool system_uses_light_theme()
-{
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER,
-                      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", 0,
-                      KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
-        return false;
-    DWORD value = 0;
-    DWORD size = sizeof(value);
-    DWORD type = 0;
-    const bool ok = RegQueryValueExW(key, L"SystemUsesLightTheme", nullptr, &type,
-                                     (BYTE *)&value, &size) == ERROR_SUCCESS;
-    RegCloseKey(key);
-    return ok && value != 0;
-}
-
 HICON load_icon(HINSTANCE instance)
 {
-    const int res_id = system_uses_light_theme() ? kAppIconLight : kAppIcon;
     const int cx = GetSystemMetrics(SM_CXSMICON);
     const int cy = GetSystemMetrics(SM_CYSMICON);
-    HICON icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(res_id), IMAGE_ICON, cx, cy,
-                                   LR_SHARED);
+    HICON icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(kTrayIcon), IMAGE_ICON, cx,
+                                   cy, LR_SHARED);
     if (!icon)
-        icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(res_id), IMAGE_ICON, 0, 0,
+        icon = (HICON)LoadImageW(instance, MAKEINTRESOURCEW(kTrayIcon), IMAGE_ICON, 0, 0,
                                  LR_DEFAULTSIZE | LR_SHARED);
     return icon;
 }

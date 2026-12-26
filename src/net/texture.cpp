@@ -2,6 +2,7 @@
 #include "tunables.h"
 #include "paths.h"
 #include "atomic_file.h"
+#include <SDL2/SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -482,20 +483,38 @@ static void load_texture_async(const std::string &cache_key,
     }
 }
 
+// glGenerateMipmap is OpenGL 3.0 / ARB_framebuffer_object, which the Windows
+// GL/gl.h (1.1) does not declare. Load it through SDL once on the GL thread.
+using GenerateMipmapProc = void (APIENTRY *)(GLenum);
+static GenerateMipmapProc generate_mipmap_proc()
+{
+    static GenerateMipmapProc fn = reinterpret_cast<GenerateMipmapProc>(
+        SDL_GL_GetProcAddress("glGenerateMipmap"));
+    return fn;
+}
+
 // Decode+upload result shared by the sync disk path and the worker queue.
 static TextureInfo store_texture(const std::string &cache_key,
                                  std::vector<unsigned char> &pixels,
-                                 int width, int height)
+                                 int width, int height, bool mipmaps = false)
 {
     GLuint tex_id = 0;
     glGenTextures(1, &tex_id);
     glBindTexture(GL_TEXTURE_2D, tex_id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    mipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+    if (mipmaps)
+    {
+        if (GenerateMipmapProc gen = generate_mipmap_proc())
+            gen(GL_TEXTURE_2D);
+        else
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
     TextureInfo info;
     info.id = tex_id;
     info.width = width;
@@ -553,7 +572,9 @@ TextureInfo texture_local_file(const std::string &path)
 
     std::vector<unsigned char> buffer(pixels, pixels + (std::size_t)width * height * 4);
     stbi_image_free(pixels);
-    return store_texture(path, buffer, width, height);
+    // Bundled brand artwork is displayed much smaller than its source PNG;
+    // mipmaps avoid aliasing and keep the wordmark crisp at sidebar sizes.
+    return store_texture(path, buffer, width, height, true);
 }
 
 // -----------------------------------------------------------------------

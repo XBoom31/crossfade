@@ -500,7 +500,12 @@ install(DIRECTORY py/cf_backend
 )
 install(DIRECTORY assets/fonts DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/assets)
 install(DIRECTORY runtime/ejs DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/runtime)
-install(FILES assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/assets)
+install(FILES
+    assets/crossfade-mark-dark-256.png
+    assets/crossfade-mark-light-256.png
+    assets/crossfade-logo-dark-860.png
+    assets/crossfade-logo-light-860.png
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/assets)
 install(PROGRAMS scripts/crossfade-login DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS scripts/crossfade-login-helper.py
     DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/scripts)
