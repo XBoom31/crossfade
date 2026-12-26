@@ -82,49 +82,6 @@ std::unordered_set<std::string> g_instrumental_ids;
 
 // Font scale of the active line (1.0 = ordinary lines).
 
-// Soft edge dissolve applied to lyric text vertices after they are emitted:
-// fades only the glyphs (and word-sync micro halo) near the scroll viewport
-// edges, leaving the album-tinted background untouched and seam-free.
-void fade_draw_vertices(ImDrawList *dl, int start_vtx, float factor)
-{
-    if (!dl || factor >= 0.999f)
-        return;
-    factor = std::clamp(factor, 0.0f, 1.0f);
-    if (factor <= 0.001f)
-    {
-        for (int i = std::max(0, start_vtx); i < dl->VtxBuffer.Size; ++i)
-            dl->VtxBuffer[i].col &= ~IM_COL32_A_MASK;
-        return;
-    }
-    for (int i = std::max(0, start_vtx); i < dl->VtxBuffer.Size; ++i)
-    {
-        ImU32 &col = dl->VtxBuffer[i].col;
-        const ImU32 a = (col >> IM_COL32_A_SHIFT) & 0xFFu;
-        const ImU32 na = (ImU32)(a * factor);
-        col = (col & ~IM_COL32_A_MASK) | (na << IM_COL32_A_SHIFT);
-    }
-}
-
-float lyrics_edge_fade(float centre_y, float view_top, float view_bottom,
-                      float scroll_y, float scroll_max)
-{
-    const float zone = std::max(1.0f, ui_px(50.0f));
-    auto smooth = [](float t) {
-        t = std::clamp(t, 0.0f, 1.0f);
-        return t * t * (3.0f - 2.0f * t);
-    };
-    // Don't dim the first/last visible line when the list is resting at an
-    // extreme edge; blend the geometric edge fade in as scrolling begins.
-    const float ramp = std::max(1.0f, ui_px(12.0f));
-    const float top_w = smooth(scroll_y / ramp);
-    const float bottom_w = smooth(std::max(0.0f, scroll_max - scroll_y) / ramp);
-    const float top_f = smooth((centre_y - view_top) / zone);
-    const float bottom_f = smooth((view_bottom - centre_y) / zone);
-    const float f_top = 1.0f - top_w + top_w * top_f;
-    const float f_bottom = 1.0f - bottom_w + bottom_w * bottom_f;
-    return f_top * f_bottom;
-}
-
 // Draw a single-line string horizontally centred in the available width,
 // using the currently-pushed font/colour. Advances the cursor like Text().
 void centered_text(const char *text)
@@ -981,15 +938,7 @@ void draw_sidebar_wait_indicator(float progress, float alpha, float max_width,
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const float cx = origin.x + max_width * 0.5f;
     const float cy = origin.y + slot_h * 0.5f;
-    // Share the lyric lines' viewport edge fade so the dots dissolve at the
-    // scroll boundaries exactly like the rows around them.
-    const ImVec2 view_pos = ImGui::GetWindowPos();
-    const ImVec2 view_size = ImGui::GetWindowSize();
-    const float edge_fade = std::clamp(
-        lyrics_edge_fade(cy, view_pos.y, view_pos.y + view_size.y,
-                         ImGui::GetScrollY(), ImGui::GetScrollMaxY()),
-        0.0f, 1.0f);
-    const float out_alpha = alpha * edge_fade;
+    const float out_alpha = alpha;
     const float t = (float)ImGui::GetTime();
     const ImVec4 acc = ui_c().accent_text;
     const ImVec4 dim = ui_c().text_muted;
@@ -1051,6 +1000,26 @@ ImVec4 sidebar_past_line_color()
 {
     const ImVec4 base = ui_c().text_dim;
     return ImVec4(base.x, base.y, base.z, 0.78f);
+}
+
+// Unplayed / upcoming lyric text. Distance 0 is the active line's unsung
+// tail, which must stay brighter than the next line so the highlight never
+// reads as darker than the lyrics below it. Future lines step down gently;
+// both themes use the foreground colour so light mode stays dark and legible
+// instead of washing out toward white.
+ImVec4 sidebar_future_line_color(float dist)
+{
+    const ImVec4 base = ui_c().text;
+    const bool light_mode = ui_theme_is_light();
+    const float f = std::clamp((dist - 1.0f) / 8.0f, 0.0f, 1.0f);
+    float alpha;
+    if (dist <= 0.01f)
+        alpha = light_mode ? 0.86f : 0.84f;
+    else if (light_mode)
+        alpha = 0.74f - 0.24f * f;
+    else
+        alpha = 0.68f - 0.34f * f;
+    return ImVec4(base.x, base.y, base.z, alpha);
 }
 
 // Per-track UI animation state (main-thread render only).
@@ -2623,9 +2592,12 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
             // first line.)
             const float remaining = ImGui::GetContentRegionAvail().y;
             const float child_h = remaining > ui_px(40.0f) ? remaining : ui_px(40.0f);
-            // A little breathing room above the first / below the last line;
-            // edge fades now dissolve text alpha instead of darkening the rail.
-            const float pad = ui_px(14.0f);
+            // Clearance so the top edge fade never dims the first line at rest.
+            const float soft_fade_px =
+                state.settings.edge_fade_height > 0.5f
+                    ? std::max(42.0f, state.settings.edge_fade_height)
+                    : 0.0f;
+            const float pad = ui_px(soft_fade_px) + ui_px(6.0f);
 
             // Zero the child's window padding so the lyrics align with the
             // header and the pad measurements stay exact.
@@ -2635,9 +2607,6 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                               ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
             ImGui::PopStyleColor();
             const ImVec2 lyrics_view_pos = ImGui::GetWindowPos();
-            const ImVec2 lyrics_view_size = ImGui::GetWindowSize();
-            const float lyrics_view_top = lyrics_view_pos.y;
-            const float lyrics_view_bottom = lyrics_view_pos.y + lyrics_view_size.y;
 
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(st.ItemSpacing.x, item_sp_y));
 
@@ -2845,10 +2814,22 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     ImVec4 active_base;
                     if (light_mode)
                     {
-                        // Deepen accent slightly on light paper for crisp >= 5.5:1 legibility
+                        // Deepen accent on light paper and cap its luminance so
+                        // the active line always reads darker/higher-contrast
+                        // than the paper and the muted lines around it.
                         const ImVec4 acc = ui_c().accent_text;
                         active_base = ImVec4(acc.x * 0.78f, acc.y * 0.74f,
                                              acc.z * 0.86f, 1.0f);
+                        const float luma = 0.2126f * active_base.x +
+                                           0.7152f * active_base.y +
+                                           0.0722f * active_base.z;
+                        if (luma > 0.42f)
+                        {
+                            const float k = 0.42f / luma;
+                            active_base.x *= k;
+                            active_base.y *= k;
+                            active_base.z *= k;
+                        }
                     }
                     else
                     {
@@ -2868,20 +2849,8 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     }
                     else
                     {
-                        float dist = (active < 0) ? 0.0f : std::fabs((float)(i - active));
-                        float f = std::min(1.0f, dist / 7.0f);
-                        if (light_mode)
-                        {
-                            const ImVec4 base = ui_c().text_dim;
-                            const float a = 0.76f * (1.0f - f * 0.56f);
-                            tgt_col = ImVec4(base.x, base.y, base.z, a);
-                        }
-                        else
-                        {
-                            float shade = 0.74f - 0.40f * f;
-                            tgt_col = ImVec4(shade, shade, shade + 0.03f,
-                                             0.32f + 0.68f * (1.0f - f * 0.6f));
-                        }
+                        const float dist = active < 0 ? 1.0f : (float)(i - active);
+                        tgt_col = sidebar_future_line_color(dist);
                     }
 
                     ls.scale += (tgt_scale - ls.scale) * ease;
@@ -2960,15 +2929,13 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     const float line_font_size = base_font_size * ls.scale;
                     const float line_font_line_h =
                         line_font_size * lyric_line_ratio;
-                    ImDrawList *lyric_dl = ImGui::GetWindowDrawList();
-                    const int line_vtx_start = lyric_dl->VtxBuffer.Size;
                     bool drew_word_sync = false;
                     const double next_line_start =
                         lyric_next_line_start_sec(lx, i);
                     if (is_active && has_words)
                     {
-                        ImVec4 dim_w = ui_c().text_dim;
-                        dim_w.w = col.w * 0.58f;
+                        ImVec4 dim_w = sidebar_future_line_color(0.0f);
+                        dim_w.w *= global_a;
                         drew_word_sync = draw_sidebar_word_line(
                             lx.rich[(std::size_t)i].words, lx.lines[i], i,
                             progress, tplay, col, dim_w, wrap_size, lines_w,
@@ -2999,13 +2966,6 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     }
                     ImVec2 item_rmin = ImGui::GetItemRectMin();
                     ImVec2 item_rmax = ImGui::GetItemRectMax();
-                    {
-                        const float centre_y = (item_rmin.y + item_rmax.y) * 0.5f;
-                        fade_draw_vertices(
-                            lyric_dl, line_vtx_start,
-                            lyrics_edge_fade(centre_y, lyrics_view_top, lyrics_view_bottom,
-                                             ImGui::GetScrollY(), ImGui::GetScrollMaxY()));
-                    }
 
                     // Echo / background vocal directly below its parent line.
                     if (i < (int)lx.rich.size() && !lx.rich[(std::size_t)i].bg_text.empty())
@@ -3020,7 +2980,6 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                             item_rmax.y + ui_px(2.0f)));
                         ImVec4 bg_col = col;
                         bg_col.w *= is_active ? 0.86f : 0.62f;
-                        const int bg_vtx_start = lyric_dl->VtxBuffer.Size;
                         bool drew_bg_w = false;
                         if (is_active && !rl.bg_words.empty())
                         {
@@ -3060,15 +3019,8 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                                                   wrap_size * 0.78f, lines_w, align,
                                                   bg_font_size, bg_font_line_h);
                         }
-                        ImVec2 bg_rmin = ImGui::GetItemRectMin();
                         ImVec2 bg_rmax = ImGui::GetItemRectMax();
                         item_rmax.y = std::max(item_rmax.y, bg_rmax.y);
-                        const float bg_centre_y = (bg_rmin.y + bg_rmax.y) * 0.5f;
-                        fade_draw_vertices(
-                            lyric_dl, bg_vtx_start,
-                            lyrics_edge_fade(bg_centre_y, lyrics_view_top,
-                                             lyrics_view_bottom, ImGui::GetScrollY(),
-                                             ImGui::GetScrollMaxY()));
                     }
 
                     // Architectural accent bar on the leading edge of the
@@ -3192,18 +3144,7 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                         split_lyric_display(lyric_line);
                     if (halves.size() == 2)
                         lyric_line = halves[0] + "\n" + halves[1];
-                    ImDrawList *plain_dl = ImGui::GetWindowDrawList();
-                    const int plain_vtx_start = plain_dl->VtxBuffer.Size;
                     centered_wrapped_text(lyric_line.c_str(), ucol, 0.0f, content_w);
-                    {
-                        const ImVec2 prmin = ImGui::GetItemRectMin();
-                        const ImVec2 prmax = ImGui::GetItemRectMax();
-                        const float centre_y = (prmin.y + prmax.y) * 0.5f;
-                        fade_draw_vertices(
-                            plain_dl, plain_vtx_start,
-                            lyrics_edge_fade(centre_y, lyrics_view_top, lyrics_view_bottom,
-                                             ImGui::GetScrollY(), ImGui::GetScrollMaxY()));
-                    }
                     ImGui::PushID(i);
                     const ImGuiID line_id = ImGui::GetID("##lyric_line_plain");
                     ImGui::PopID();
@@ -3384,8 +3325,31 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     g_anim.resync_alpha = 0.0f;
             }
 
+            // Top/bottom edge gradients dissolve the scrolling lyrics into the
+            // ambient backdrop (sampled from the actual backdrop, never a flat
+            // black/white mask), matching the other scrollable panels.
+            ui_draw_scroll_edge_fades(state.settings.edge_fade_height);
+            if (state.settings.edge_fade_height > 0.5f)
+            {
+                ImDrawList *fdl = ImGui::GetWindowDrawList();
+                const ImVec2 fwp = ImGui::GetWindowPos();
+                const ImVec2 fws = ImGui::GetWindowSize();
+                const float fade_h = std::min(
+                    ui_px(std::max(42.0f, state.settings.edge_fade_height)),
+                    fws.y * 0.15f);
+                if (fade_h > 1.0f)
+                {
+                    ui_draw_vertical_fade(fdl, ImVec2(fwp.x, fwp.y),
+                                          ImVec2(fwp.x + fws.x, fwp.y + fade_h), true, 0.58f);
+                    ui_draw_vertical_fade(fdl,
+                                          ImVec2(fwp.x, fwp.y + fws.y - fade_h),
+                                          ImVec2(fwp.x + fws.x, fwp.y + fws.y), false, 0.76f);
+                }
+            }
+
             // Floating Resync pill: surface + accent treatment coherent with
-            // the app's other round/pill controls.
+            // the app's other round/pill controls. Painted after the fades so
+            // it stays crisp over the bottom edge wash.
             if (resync_btn_max.x > resync_btn_min.x && g_anim.resync_alpha > 0.002f)
             {
                 const float a = std::clamp(g_anim.resync_alpha, 0.0f, 1.0f);
