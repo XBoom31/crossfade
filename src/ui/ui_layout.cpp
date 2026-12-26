@@ -14,6 +14,34 @@ static float clampf(float v, float lo, float hi)
 
 AppLayout ui_compute_layout(const AppState &state, const ImGuiIO &io)
 {
+    // Called by the sidebar, header, content and bottom bar on every frame.
+    // Only the first call in a frame needs to advance the sidebar/lyrics width
+    // animations and measure labels; subsequent calls reuse that result while
+    // none of the layout inputs changed (settings can change mid-frame).
+    struct LayoutCacheKey
+    {
+        int frame = -1;
+        float win_w = 0.0f, win_h = 0.0f;
+        float lyrics_w = 0.0f;
+        int flags = 0;
+        int track_empty = 0;
+    };
+    static LayoutCacheKey s_key;
+    static AppLayout s_cached;
+    LayoutCacheKey key;
+    key.frame = ImGui::GetFrameCount();
+    key.win_w = io.DisplaySize.x;
+    key.win_h = io.DisplaySize.y;
+    key.lyrics_w = state.settings.lyrics_panel_width;
+    key.flags = (state.sidebar_collapsed ? 1 : 0) |
+                (state.sidebar_force_expanded ? 2 : 0) |
+                (state.window_at_screen_bottom ? 4 : 0) |
+                (state.settings.lyrics_panel_open ? 8 : 16) |
+                ((int)state.current_tab << 8);
+    key.track_empty = state.current_track_id.empty() ? 1 : 0;
+    if (std::memcmp(&key, &s_key, sizeof(key)) == 0)
+        return s_cached;
+
     const UiMetrics &m = ui_m();
     AppLayout l;
     l.window_w = io.DisplaySize.x;
@@ -124,5 +152,7 @@ AppLayout ui_compute_layout(const AppState &state, const ImGuiIO &io)
         // Keep the clock parked so reopening on a lyrics tab starts from 0.
         ui_anim_lyrics_width(0.0f);
     }
+    s_key = key;
+    s_cached = l;
     return l;
 }

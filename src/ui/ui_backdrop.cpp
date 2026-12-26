@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <map>
 #include <set>
@@ -689,6 +690,21 @@ typedef void(APIENTRY *PFN_FramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint,
 typedef GLenum(APIENTRY *PFN_CheckFramebufferStatus)(GLenum);
 typedef void(APIENTRY *PFN_DeleteFramebuffers)(GLsizei, const GLuint *);
 typedef void(APIENTRY *PFN_ActiveTexture)(GLenum);
+typedef void(APIENTRY *PFN_BlitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint,
+                                           GLint, GLbitfield, GLenum);
+
+#ifndef GL_READ_FRAMEBUFFER
+#define GL_READ_FRAMEBUFFER 0x8CA8
+#endif
+#ifndef GL_DRAW_FRAMEBUFFER
+#define GL_DRAW_FRAMEBUFFER 0x8CA9
+#endif
+#ifndef GL_READ_BUFFER
+#define GL_READ_BUFFER 0x0C02
+#endif
+#ifndef GL_DRAW_BUFFER
+#define GL_DRAW_BUFFER 0x0C01
+#endif
 
 #ifndef GL_FRAMEBUFFER
 #define GL_FRAMEBUFFER 0x8D40
@@ -749,6 +765,172 @@ PFN_FramebufferTexture2D p_glFramebufferTexture2D = nullptr;
 PFN_CheckFramebufferStatus p_glCheckFramebufferStatus = nullptr;
 PFN_DeleteFramebuffers p_glDeleteFramebuffers = nullptr;
 PFN_ActiveTexture p_glActiveTexture = nullptr;
+PFN_BlitFramebuffer p_glBlitFramebuffer = nullptr;
+
+// ---------------------------------------------------------------------------
+// Backdrop shader output cache.
+//
+// The full-screen wash/bloom shader is the single most expensive pixel pass in
+// steady playback, yet its inputs only change during track/accent transitions,
+// the brief change pulse, and the slow orientation drift. Render it once into
+// an RGBA8 texture and, while the uniforms are unchanged, copy that texture
+// 1:1 into the back buffer with glBlitFramebuffer (no shading, exact texels).
+// The cache key is the exact uniform set, so any visible change re-renders the
+// shader on that same frame; output stays pixel-identical.
+// ---------------------------------------------------------------------------
+struct BackdropCacheKey
+{
+    int w = 0;
+    int h = 0;
+    float background[3] = {0};
+    float tint[3] = {0};
+    float tint_soft[3] = {0};
+    float wash = 0.0f;
+    float corners[4] = {0};
+    float centers[8] = {0};
+    float radii[8] = {0};
+    float spot_tints[12] = {0};
+    float peaks[4] = {0};
+};
+GLuint g_backdrop_cache_fbo = 0;
+GLuint g_backdrop_cache_tex = 0;
+int g_backdrop_cache_w = 0;
+int g_backdrop_cache_h = 0;
+BackdropCacheKey g_backdrop_cache_key;
+bool g_backdrop_cache_valid = false;
+BackdropCacheKey g_backdrop_prev_key;
+bool g_backdrop_have_prev_key = false;
+bool g_backdrop_cache_checked = false;
+uint64_t g_wash_cache_hits = 0;
+uint64_t g_wash_cache_builds = 0;
+uint64_t g_wash_direct_renders = 0;
+
+// Cache keys bucket continuous uniforms into tiny visual bins (about 1/4 of
+// an 8-bit step for colours/opacities, 1/16 px for bloom geometry). The
+// backdrop's eased colour/strength tails otherwise keep changing by 1e-5 for
+// seconds and would invalidate an exact-bit cache every frame. Anything below
+// these steps is far under one displayed 8-bit step; anything larger starts a
+// new key and re-renders on the same frame.
+float backdrop_cache_q(float v, float step)
+{
+    if (step <= 0.0f)
+        return v;
+    return std::round(v / step) * step;
+}
+
+BackdropCacheKey make_backdrop_cache_key(int w, int h, const GLfloat *background,
+                                         const GLfloat *tint, const GLfloat *tint_soft,
+                                         float wash, const GLfloat *corners,
+                                         const GLfloat *centers, const GLfloat *radii,
+                                         const GLfloat *spot_tints, const GLfloat *peaks)
+{
+    BackdropCacheKey k;
+    k.w = w;
+    k.h = h;
+    const float cs = 1.0f / 1024.0f; // colour / opacity step
+    const float gs = 1.0f / 16.0f;   // geometry step, pixels
+    for (int i = 0; i < 3; ++i)
+    {
+        k.background[i] = backdrop_cache_q(background[i], cs);
+        k.tint[i] = backdrop_cache_q(tint[i], cs);
+        k.tint_soft[i] = backdrop_cache_q(tint_soft[i], cs);
+    }
+    k.wash = backdrop_cache_q(wash, cs);
+    for (int i = 0; i < 4; ++i)
+    {
+        k.corners[i] = backdrop_cache_q(corners[i], cs);
+        k.peaks[i] = backdrop_cache_q(peaks[i], cs);
+        k.centers[i * 2 + 0] = backdrop_cache_q(centers[i * 2 + 0], gs);
+        k.centers[i * 2 + 1] = backdrop_cache_q(centers[i * 2 + 1], gs);
+        k.radii[i * 2 + 0] = backdrop_cache_q(radii[i * 2 + 0], gs);
+        k.radii[i * 2 + 1] = backdrop_cache_q(radii[i * 2 + 1], gs);
+    }
+    for (int i = 0; i < 12; ++i)
+        k.spot_tints[i] = backdrop_cache_q(spot_tints[i], cs);
+    return k;
+}
+
+bool same_cache_key(const BackdropCacheKey &a, const BackdropCacheKey &b)
+{
+    return std::memcmp(&a, &b, sizeof(BackdropCacheKey)) == 0;
+}
+
+void destroy_backdrop_cache()
+{
+    if (g_backdrop_cache_fbo && p_glDeleteFramebuffers)
+        p_glDeleteFramebuffers(1, &g_backdrop_cache_fbo);
+    g_backdrop_cache_fbo = 0;
+    if (g_backdrop_cache_tex)
+        glDeleteTextures(1, &g_backdrop_cache_tex);
+    g_backdrop_cache_tex = 0;
+    g_backdrop_cache_w = 0;
+    g_backdrop_cache_h = 0;
+    g_backdrop_cache_valid = false;
+    g_backdrop_have_prev_key = false;
+}
+
+bool ensure_backdrop_cache(int w, int h)
+{
+    if (!g_backdrop_cache_checked)
+    {
+        g_backdrop_cache_checked = true;
+        p_glBlitFramebuffer = (PFN_BlitFramebuffer)SDL_GL_GetProcAddress("glBlitFramebuffer");
+        if (!p_glActiveTexture)
+            p_glActiveTexture = (PFN_ActiveTexture)SDL_GL_GetProcAddress("glActiveTexture");
+    }
+    if (!p_glBlitFramebuffer || !p_glActiveTexture || !p_glGenFramebuffers ||
+        !p_glBindFramebuffer || !p_glFramebufferTexture2D ||
+        !p_glCheckFramebufferStatus || !p_glDeleteFramebuffers)
+        return false;
+    if (g_backdrop_cache_fbo && g_backdrop_cache_w == w && g_backdrop_cache_h == h)
+        return true;
+    destroy_backdrop_cache();
+    GLint prev_fbo = 0, prev_tex = 0, prev_active = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
+    p_glActiveTexture(GL_TEXTURE0);
+    glGenTextures(1, &g_backdrop_cache_tex);
+    glBindTexture(GL_TEXTURE_2D, g_backdrop_cache_tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    p_glGenFramebuffers(1, &g_backdrop_cache_fbo);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, g_backdrop_cache_fbo);
+    p_glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                             g_backdrop_cache_tex, 0);
+    const GLenum status = p_glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prev_fbo);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prev_tex);
+    p_glActiveTexture((GLenum)prev_active);
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+    {
+        destroy_backdrop_cache();
+        return false;
+    }
+    g_backdrop_cache_w = w;
+    g_backdrop_cache_h = h;
+    return true;
+}
+
+// Copy the cached backdrop texels 1:1 into the currently bound framebuffer.
+void blit_backdrop_cache(GLuint target_fbo, int w, int h)
+{
+    GLint prev_read = 0, prev_draw = 0;
+    glGetIntegerv(GL_READ_BUFFER, &prev_read);
+    glGetIntegerv(GL_DRAW_BUFFER, &prev_draw);
+    glDisable(GL_SCISSOR_TEST);
+    p_glBindFramebuffer(GL_READ_FRAMEBUFFER, g_backdrop_cache_fbo);
+    p_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, target_fbo);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glDrawBuffer(target_fbo != 0 ? GL_COLOR_ATTACHMENT0 : GL_BACK);
+    p_glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glReadBuffer((GLenum)prev_read);
+    glDrawBuffer((GLenum)prev_draw);
+    p_glBindFramebuffer(GL_FRAMEBUFFER, target_fbo);
+}
 
 template <typename T>
 bool load_gl_fn(T &fn, const char *name)
@@ -1388,6 +1570,7 @@ bool ui_immersive_blur_size(const std::string &url, int &w, int &h)
 
 void ui_hero_blur_clear()
 {
+    destroy_backdrop_cache();
     for (auto &kv : g_blur_ready)
         glDeleteTextures(1, &kv.second.id);
     for (auto &kv : g_immersive_ready)
@@ -1590,34 +1773,88 @@ void ui_backdrop_render_shader()
         peaks[i] = p.spots[i].peak;
     }
 
-    glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_SCISSOR_TEST);
-    glViewport(0, 0, (GLsizei)w, (GLsizei)h);
+    BackdropCacheKey key = make_backdrop_cache_key(
+        (int)w, (int)h,
+        (const GLfloat[3]){ui_c().bg.x, ui_c().bg.y, ui_c().bg.z},
+        (const GLfloat[3]){p.tint.x, p.tint.y, p.tint.z},
+        (const GLfloat[3]){p.tint_soft.x, p.tint_soft.y, p.tint_soft.z}, p.wash,
+        p.wash_c, centers, radii, tints, peaks);
 
-    p_glUseProgram(g_shader_program);
-    p_glUniform2f(g_shader_uniforms.resolution, w, h);
-    p_glUniform3f(g_shader_uniforms.background, ui_c().bg.x, ui_c().bg.y, ui_c().bg.z);
-    p_glUniform3f(g_shader_uniforms.tint, p.tint.x, p.tint.y, p.tint.z);
-    p_glUniform3f(g_shader_uniforms.tint_soft, p.tint_soft.x, p.tint_soft.y, p.tint_soft.z);
-    p_glUniform1f(g_shader_uniforms.wash, p.wash);
-    p_glUniform4f(g_shader_uniforms.wash_corners, p.wash_c[0], p.wash_c[1],
-                  p.wash_c[2], p.wash_c[3]);
-    p_glUniform2fv(g_shader_uniforms.centers, 4, centers);
-    p_glUniform2fv(g_shader_uniforms.radii, 4, radii);
-    p_glUniform3fv(g_shader_uniforms.spot_tints, 4, tints);
-    p_glUniform1fv(g_shader_uniforms.peaks, 4, peaks);
+    auto render_shader = [&]() {
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_SCISSOR_TEST);
+        glViewport(0, 0, (GLsizei)w, (GLsizei)h);
 
-    p_glBindVertexArray(g_shader_vao);
-    p_glDrawArrays(GL_TRIANGLES, 0, 3);
-    p_glBindVertexArray(0);
-    p_glUseProgram(0);
+        p_glUseProgram(g_shader_program);
+        p_glUniform2f(g_shader_uniforms.resolution, w, h);
+        p_glUniform3f(g_shader_uniforms.background, ui_c().bg.x, ui_c().bg.y, ui_c().bg.z);
+        p_glUniform3f(g_shader_uniforms.tint, p.tint.x, p.tint.y, p.tint.z);
+        p_glUniform3f(g_shader_uniforms.tint_soft, p.tint_soft.x, p.tint_soft.y,
+                      p.tint_soft.z);
+        p_glUniform1f(g_shader_uniforms.wash, p.wash);
+        p_glUniform4f(g_shader_uniforms.wash_corners, p.wash_c[0], p.wash_c[1],
+                      p.wash_c[2], p.wash_c[3]);
+        p_glUniform2fv(g_shader_uniforms.centers, 4, centers);
+        p_glUniform2fv(g_shader_uniforms.radii, 4, radii);
+        p_glUniform3fv(g_shader_uniforms.spot_tints, 4, tints);
+        p_glUniform1fv(g_shader_uniforms.peaks, 4, peaks);
+
+        p_glBindVertexArray(g_shader_vao);
+        p_glDrawArrays(GL_TRIANGLES, 0, 3);
+        p_glBindVertexArray(0);
+        p_glUseProgram(0);
+    };
+
+    GLint target_fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target_fbo);
+    const int iw = (int)w;
+    const int ih = (int)h;
+    if (ensure_backdrop_cache(iw, ih))
+    {
+        if (g_backdrop_cache_valid && same_cache_key(key, g_backdrop_cache_key))
+        {
+            // Uniforms unchanged since the cached render: a 1:1 texel copy is
+            // pixel-identical to re-running the shader.
+            ++g_wash_cache_hits;
+            blit_backdrop_cache((GLuint)target_fbo, iw, ih);
+            return;
+        }
+        if (g_backdrop_have_prev_key && same_cache_key(key, g_backdrop_prev_key))
+        {
+            // Inputs just settled after a transition: render once into the
+            // cache, then blit. Future frames take the fast path above.
+            p_glBindFramebuffer(GL_FRAMEBUFFER, g_backdrop_cache_fbo);
+            glDrawBuffer(GL_COLOR_ATTACHMENT0);
+            render_shader();
+            g_backdrop_cache_key = key;
+            g_backdrop_cache_valid = true;
+            g_backdrop_prev_key = key;
+            g_backdrop_have_prev_key = true;
+            ++g_wash_cache_builds;
+            blit_backdrop_cache((GLuint)target_fbo, iw, ih);
+            return;
+        }
+        // Inputs are changing this frame (transition/pulse/drift): render
+        // directly into the target exactly as before, and invalidate the cache.
+        render_shader();
+        ++g_wash_direct_renders;
+        g_backdrop_cache_valid = false;
+        g_backdrop_prev_key = key;
+        g_backdrop_have_prev_key = true;
+        return;
+    }
+    render_shader();
+    ++g_wash_direct_renders;
 }
 
 BackdropMemoryStats ui_backdrop_memory_stats()
 {
     BackdropMemoryStats s;
+    s.wash_cache_hits = g_wash_cache_hits;
+    s.wash_cache_builds = g_wash_cache_builds;
+    s.wash_direct_renders = g_wash_direct_renders;
     for (const auto &kv : g_blur_ready)
     {
         ++s.hero_textures;

@@ -703,6 +703,106 @@ static int process_thread_count()
 static size_t g_imgui_vtx_peak = 0;
 static size_t g_imgui_idx_peak = 0;
 
+// ---- Identical-frame elision ------------------------------------------------
+// A full-window OpenGL present is by far the most expensive thing an
+// otherwise-static frame can do (it is a full-surface copy through the WGL
+// swap chain). While an animation clock is pinned at the display cadence many
+// consecutive frames are pixel-for-pixel identical -- e.g. a lyric line held
+// between words, a wait-dots envelope at rest, a settled hover fade. Building
+// the frame is cheap; presenting it again is not. Hash the finished draw data
+// (geometry, colours, UVs, texture ids and clip/draw commands; all state that
+// can change a pixel) and skip the GL clear/backdrop/draw/swap when it matches
+// the frame already on screen. Visual output is bit-for-bit the same sequence,
+// only the redundant presentation is dropped.
+struct FrameDrawSignature
+{
+    uint64_t hash = 0;
+    int fb_w = 0;
+    int fb_h = 0;
+    bool valid = false;
+};
+
+static inline uint64_t frame_hash_mix(uint64_t h, uint64_t v)
+{
+    v *= 0x9e3779b97f4a7c15ULL;
+    v ^= v >> 29;
+    v *= 0xbf58476d1ce4e5b9ULL;
+    v ^= v >> 32;
+    h ^= v;
+    h *= 0x94d049bb133111ebULL;
+    return h ^ (h >> 31);
+}
+
+static void frame_hash_bytes(uint64_t &h, const void *data, size_t bytes)
+{
+    const unsigned char *p = (const unsigned char *)data;
+    const unsigned char *end = p + bytes;
+    while (p + 8 <= end)
+    {
+        uint64_t v = 0;
+        std::memcpy(&v, p, 8);
+        h = frame_hash_mix(h, v);
+        p += 8;
+    }
+    if (p < end)
+    {
+        uint64_t v = 0;
+        std::memcpy(&v, p, (size_t)(end - p));
+        h = frame_hash_mix(h, v);
+    }
+}
+
+static FrameDrawSignature frame_draw_signature(const ImDrawData *dd)
+{
+    FrameDrawSignature sig;
+    if (!dd || dd->CmdListsCount <= 0)
+        return sig;
+    uint64_t h = 0x6a09e667f3bcc909ULL;
+    const float display[6] = {dd->DisplayPos.x, dd->DisplayPos.y, dd->DisplaySize.x,
+                              dd->DisplaySize.y, dd->FramebufferScale.x,
+                              dd->FramebufferScale.y};
+    frame_hash_bytes(h, display, sizeof(display));
+    const int counts[3] = {dd->CmdListsCount, dd->TotalIdxCount, dd->TotalVtxCount};
+    frame_hash_bytes(h, counts, sizeof(counts));
+    for (int i = 0; i < dd->CmdListsCount; ++i)
+    {
+        const ImDrawList *list = dd->CmdLists[i];
+        if (!list)
+            continue;
+        for (const ImDrawCmd &cmd : list->CmdBuffer)
+        {
+            const uint64_t parts[6] = {
+                (uint64_t)cmd.ElemCount,
+                (uint64_t)(uintptr_t)cmd.GetTexID(),
+                (uint64_t)(uint32_t)cmd.VtxOffset,
+                (uint64_t)(uint32_t)cmd.IdxOffset,
+                (uint64_t)(uint32_t)(cmd.ClipRect.x * 16.0f),
+                (uint64_t)(uint32_t)(cmd.ClipRect.y * 16.0f)};
+            h = frame_hash_mix(h, parts[0]);
+            h = frame_hash_mix(h, parts[1]);
+            h = frame_hash_mix(h, parts[2]);
+            h = frame_hash_mix(h, parts[3]);
+            h = frame_hash_mix(h, parts[4]);
+            h = frame_hash_mix(h, parts[5]);
+            uint64_t tails[3] = {(uint64_t)(uint32_t)(cmd.ClipRect.z * 16.0f),
+                                 (uint64_t)(uint32_t)(cmd.ClipRect.w * 16.0f),
+                                 (uint64_t)(uintptr_t)cmd.UserCallback};
+            frame_hash_bytes(h, tails, sizeof(tails));
+        }
+        if (!list->VtxBuffer.empty())
+            frame_hash_bytes(h, list->VtxBuffer.Data,
+                             list->VtxBuffer.Size * sizeof(ImDrawVert));
+        if (!list->IdxBuffer.empty())
+            frame_hash_bytes(h, list->IdxBuffer.Data,
+                             list->IdxBuffer.Size * sizeof(ImDrawIdx));
+    }
+    sig.hash = h;
+    sig.fb_w = (int)(dd->DisplaySize.x * dd->FramebufferScale.x);
+    sig.fb_h = (int)(dd->DisplaySize.y * dd->FramebufferScale.y);
+    sig.valid = true;
+    return sig;
+}
+
 static std::string app_memory_summary()
 {
     auto mb = [](size_t bytes) {
@@ -722,7 +822,10 @@ static std::string app_memory_summary()
     out << "backdrop_cache: hero=" << bs.hero_textures << " (" << mb(bs.hero_bytes)
         << "), immersive=" << bs.immersive_textures << " (" << mb(bs.immersive_bytes)
         << "), popup=" << bs.popup_textures << " (" << mb(bs.popup_bytes)
-        << "), blur_graveyard=" << bs.graveyard_textures << "\n";
+        << "), blur_graveyard=" << bs.graveyard_textures
+        << " | wash_cache hits=" << bs.wash_cache_hits
+        << " builds=" << bs.wash_cache_builds
+        << " direct=" << bs.wash_direct_renders << "\n";
 
     out << "mpv_cache: main="
         << (g_player ? mb(g_player->cache_bytes()) : std::string("n/a"))
@@ -1891,7 +1994,14 @@ int app_run(int argc, char **argv)
     std::chrono::steady_clock::time_point frame_prev_end_tp{};
     bool frame_have_prev_end = false;
     double frame_last_context_ms = -1e9;
-
+    // Presentation dedup state (see frame_draw_signature above).
+    FrameDrawSignature last_presented;
+    uint64_t frames_presented = 0;
+    uint64_t frames_skipped = 0;
+    const bool frame_skip_enabled = []() {
+        const char *v = std::getenv("P100_FRAME_SKIP");
+        return !(v && *v && v[0] == '0' && v[1] == '\0');
+    }();
     while (running && !g_quit_requested && !g_state.quit_requested.load())
     {
         // Tell the hang watchdog this thread is alive. If the loop stops
@@ -2386,6 +2496,9 @@ int app_run(int argc, char **argv)
                     }
                     // Track visibility so an invisible window never burns GPU
                     // on frames nobody can see.
+                    // Any window event can invalidate the surface we last
+                    // presented; never dedup against a possibly lost surface.
+                    last_presented.valid = false;
                     switch (event.window.event)
                     {
                     case SDL_WINDOWEVENT_MINIMIZED:
@@ -4246,14 +4359,37 @@ int app_run(int argc, char **argv)
             if (frame_trace)
                 frame_ui_ms = frame_elapsed_ms(frame_t_render_start,
                                                std::chrono::steady_clock::now());
+            ImDrawData *draw_data = ImGui::GetDrawData();
+            const FrameDrawSignature draw_sig = frame_draw_signature(draw_data);
+            // Pending hero/immersive blur uploads are generated here even when
+            // this frame is a duplicate: the new texture id changes the next
+            // frame's draw data, which is what wakes presentation back up.
+            ui_hero_blur_process();
+            const bool video_content = g_state.video_active || g_state.video_loading.load() ||
+                                       g_state.video_page_alpha > 0.001f;
+            if (frame_trace)
+                frame_t_swap0 = std::chrono::steady_clock::now();
+            const bool duplicate_frame =
+                frame_skip_enabled && !have_event && !repaint_now && !video_content &&
+                last_presented.valid && draw_sig.valid &&
+                draw_sig.hash == last_presented.hash &&
+                draw_sig.fb_w == last_presented.fb_w &&
+                draw_sig.fb_h == last_presented.fb_h;
+            if (duplicate_frame)
+            {
+                // Nothing visible changed: the frame already on screen is this
+                // exact frame. Skip clear/backdrop/ImGui/swap (and its
+                // full-surface copy) without altering the displayed pixels.
+                ++frames_skipped;
+            }
+            else
+            {
             const auto frame_t_gl0 = frame_trace ? std::chrono::steady_clock::now()
                                                  : std::chrono::steady_clock::time_point{};
             glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
             glClearColor(ui_c().bg.x, ui_c().bg.y, ui_c().bg.z, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
-            ui_hero_blur_process();
             ui_backdrop_render_shader();
-            ImDrawData *draw_data = ImGui::GetDrawData();
             const int glass_count = ui_popup_blur_count();
             if (glass_count > 0)
             {
@@ -4313,6 +4449,9 @@ int app_run(int argc, char **argv)
             if (frame_trace)
                 frame_t_swap0 = std::chrono::steady_clock::now();
             SDL_GL_SwapWindow(window);
+            ++frames_presented;
+            last_presented = draw_sig;
+            } // !duplicate_frame
             texture_cache_end_frame();
             if (frame_trace)
             {
@@ -4355,6 +4494,8 @@ int app_run(int argc, char **argv)
         if (report_out)
         {
             report_out << frame_profiler.report();
+            report_out << "\npresentation: presented=" << frames_presented
+                       << " skipped_identical=" << frames_skipped << "\n";
             report_out << "\nMemory:\n" << app_memory_summary();
             report_out << "os_timer_1ms=" << (high_res_timer_active() ? "on" : "off") << "\n";
             report_out << "os_process_threads_at_exit=" << process_thread_count() << "\n";

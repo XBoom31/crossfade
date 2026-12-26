@@ -2,6 +2,7 @@
 #include "imgui.h"
 #include <GL/gl.h>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 struct AppState;
@@ -137,5 +138,8 @@ struct BackdropMemoryStats
     size_t popup_textures = 0;
     size_t popup_bytes = 0;
     size_t graveyard_textures = 0;
+    uint64_t wash_cache_hits = 0;
+    uint64_t wash_cache_builds = 0;
+    uint64_t wash_direct_renders = 0;
 };
 BackdropMemoryStats ui_backdrop_memory_stats();

@@ -64,6 +64,9 @@ namespace
 constexpr float kSweepFeatherScale = 1.4f; // feather = clamp(font * this, 26..44px)
 constexpr float kActiveWordLiftPx = 1.9f;    // active word buoyancy (1.5-2.2 px)
 constexpr float kLineSettleSec = 0.32f;      // active -> past line settle (280-350 ms)
+// Set by the sweep spring/handoff when it actually moved this step; consumed
+// by the lyrics panel to know whether a frame can be left un-presented.
+bool g_sweep_step_moved = false;
 
 // Session-local "this track is instrumental" marks made from the Lyrics
 // empty state. Kept separate from fetched payloads so providers can still be
@@ -513,8 +516,11 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
                             bool past_handoff = false,
                             float past_finish_t = 1.0f,
                             float past_settle_t = 1.0f,
-                            ImVec4 past_col = ImVec4(0.0f, 0.0f, 0.0f, 0.0f))
+                            ImVec4 past_col = ImVec4(0.0f, 0.0f, 0.0f, 0.0f),
+                            bool *visual_motion = nullptr)
 {
+    if (visual_motion)
+        *visual_motion = false;
     if (words.empty())
         return false;
     ImFont *font = ImGui::GetFont();
@@ -647,9 +653,12 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
             const float row_x0 = x;
             const float row_x1 = x + row.draw_w;
             const float target_x = row_x1 + feather_half;
+            g_sweep_step_moved = false;
             const float sweep_x = ui_lyrics_handoff_sweep(
                 track_gen, seek_epoch, line_index, (int)ri, span_id, row_x0,
                 row_x1, feather_half, finish);
+            if (visual_motion && g_sweep_step_moved)
+                *visual_motion = true;
             const bool full = finish >= 1.0f || sweep_x >= target_x - 0.5f;
             auto draw_row = [&](ImU32 col) {
                 float cx = x;
@@ -726,6 +735,8 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
                 const float settle = lyric_fill_clamped(
                     (float)((tplay - we) / 0.22));
                 lift = -lift_max * (1.0f - settle * settle);
+                if (visual_motion && settle < 0.999f)
+                    *visual_motion = true;
             }
             else if (active_word)
             {
@@ -775,6 +786,8 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
                 std::isfinite(progress.fill)
                     ? std::clamp(progress.fill, 0.0f, 1.0f)
                     : 0.0f;
+            if (visual_motion && fill01 > 0.0005f && fill01 < 0.9995f)
+                *visual_motion = true;
             bool valid_seg = true;
             if (!w.syllables.empty() && progress.syllable < 0)
                 valid_seg = false;
@@ -865,13 +878,18 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
             double remaining = seg_end - tplay;
             if (next_line_start > tplay)
                 remaining = std::min(remaining, next_line_start - tplay);
+            g_sweep_step_moved = false;
             const float sweep_x = ui_lyrics_smooth_sweep(
                 track_gen, seek_epoch, line_index, (int)ri, span_id, target_x,
                 min_x, max_x, lag_floor_x, smooth_dt, remaining);
+            if (visual_motion && g_sweep_step_moved)
+                *visual_motion = true;
             if (gap_lead)
             {
                 gap_next_wi = (int)wi + 1;
                 gap_lead_sweep_x = sweep_x;
+                if (visual_motion)
+                    *visual_motion = true;
             }
 
             if (complete)
@@ -1587,6 +1605,8 @@ float ui_lyrics_smooth_sweep(std::uint64_t track_gen, std::uint64_t seek_epoch,
         else
             st.sweep_x = prev;
         st.sweep_vel = 0.0f;
+        if (std::fabs(st.sweep_x - prev) > 0.002f)
+            g_sweep_step_moved = true;
         return st.sweep_x;
     }
     const double tau = lyrics_clock::adaptive_sweep_tau(
@@ -1611,6 +1631,8 @@ float ui_lyrics_smooth_sweep(std::uint64_t track_gen, std::uint64_t seek_epoch,
         next = prev;
     st.sweep_x = next;
     st.sweep_vel = spring.v;
+    if (std::fabs(next - prev) > 0.002f)
+        g_sweep_step_moved = true;
     return st.sweep_x;
 }
 
@@ -1656,6 +1678,8 @@ float ui_lyrics_handoff_sweep(std::uint64_t track_gen,
     // row left while the previous verse glides up.
     if (next < st.sweep_x)
         next = std::clamp(st.sweep_x, sweep_min, sweep_max);
+    if (std::fabs(next - st.sweep_x) > 0.002f)
+        g_sweep_step_moved = true;
     st.sweep_x = next;
     st.sweep_vel = 0.0f;
     return st.sweep_x;
@@ -2926,6 +2950,7 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     const float line_font_line_h =
                         line_font_size * lyric_line_ratio;
                     bool drew_word_sync = false;
+                    bool word_motion = false;
                     const double next_line_start =
                         lyric_next_line_start_sec(lx, i);
                     if (is_active && has_words)
@@ -2936,8 +2961,13 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                             lx.rich[(std::size_t)i].words, lx.lines[i], i,
                             progress, tplay, col, dim_w, wrap_size, lines_w,
                             align, line_font_size, line_font_line_h,
-                            ui_animations_enabled(), 0, next_line_start);
-                        if (drew_word_sync && state.playing && ui_animations_enabled())
+                            ui_animations_enabled(), 0, next_line_start, false,
+                            1.0f, 1.0f, ImVec4(0.0f, 0.0f, 0.0f, 0.0f),
+                            &word_motion);
+                        // Hold the display cadence only while the sweep or a
+                        // word lift actually moves; a held line with no active
+                        // word is static and must not pin 60 FPS.
+                        if (word_motion && state.playing && ui_animations_enabled())
                             morphing = true;
                     }
                     else if (handoff_anim && has_words)
@@ -2949,8 +2979,9 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                             progress, tplay, active_draw, past_draw, wrap_size,
                             lines_w, align, line_font_size, line_font_line_h,
                             ui_animations_enabled(), 0, next_line_start, true,
-                            ls.handoff.finish_t, ls.handoff.settle_t, past_draw);
-                        if (drew_word_sync && ui_animations_enabled())
+                            ls.handoff.finish_t, ls.handoff.settle_t, past_draw,
+                            &word_motion);
+                        if (word_motion && ui_animations_enabled())
                             morphing = true;
                     }
                     if (!drew_word_sync)
@@ -2988,8 +3019,9 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                                 bg_col, bg_dim, wrap_size * 0.78f, lines_w,
                                 align, bg_font_size, bg_font_line_h,
                                 ui_animations_enabled(), 1,
-                                next_line_start);
-                            if (drew_bg_w && state.playing && ui_animations_enabled())
+                                next_line_start, false, 1.0f, 1.0f,
+                                ImVec4(0.0f, 0.0f, 0.0f, 0.0f), &word_motion);
+                            if (word_motion && state.playing && ui_animations_enabled())
                                 morphing = true;
                         }
                         else if (handoff_anim && !rl.bg_words.empty())
@@ -3004,8 +3036,8 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                                 align, bg_font_size, bg_font_line_h,
                                 ui_animations_enabled(), 1,
                                 next_line_start, true, ls.handoff.finish_t,
-                                ls.handoff.settle_t, bg_past);
-                            if (drew_bg_w && ui_animations_enabled())
+                                ls.handoff.settle_t, bg_past, &word_motion);
+                            if (word_motion && ui_animations_enabled())
                                 morphing = true;
                         }
                         if (!drew_bg_w)

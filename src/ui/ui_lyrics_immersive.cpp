@@ -441,6 +441,27 @@ void soft_glow(ImDrawList *dl, ImVec2 centre, float radius, ImVec4 col,
 
     const int vtx_count = 1 + (rings + 1) * segs;
     const int idx_count = segs * 3 + rings * segs * 6;
+    // Unit-circle lookup per tessellation density: the angle set only depends
+    // on `segs`, so computing sin/cos once removes thousands of per-frame
+    // transcendental calls from the audio-reactive glow fans.
+    static std::unordered_map<int, std::pair<std::vector<float>, std::vector<float>>>
+        s_unit_circle;
+    auto trig_it = s_unit_circle.find(segs);
+    if (trig_it == s_unit_circle.end())
+    {
+        std::pair<std::vector<float>, std::vector<float>> unit;
+        unit.first.resize((size_t)segs);
+        unit.second.resize((size_t)segs);
+        for (int s = 0; s < segs; ++s)
+        {
+            const float ang = (float)s / (float)segs * 6.28318530718f;
+            unit.first[(size_t)s] = std::cos(ang);
+            unit.second[(size_t)s] = std::sin(ang);
+        }
+        trig_it = s_unit_circle.emplace(segs, std::move(unit)).first;
+    }
+    const std::vector<float> &unit_cos = trig_it->second.first;
+    const std::vector<float> &unit_sin = trig_it->second.second;
     dl->PrimReserve(idx_count, vtx_count);
     // Read the base index *after* reserving. With 16-bit indices ImGui may
     // open a new vertex-offset block inside PrimReserve and reset the current
@@ -458,12 +479,9 @@ void soft_glow(ImDrawList *dl, ImVec2 centre, float radius, ImVec4 col,
         const float a = peak * (1.0f - t) * (1.0f - t);
         const ImU32 c = ImGui::GetColorU32(ImVec4(col.x, col.y, col.z, a));
         for (int s = 0; s < segs; ++s)
-        {
-            const float ang = (float)s / (float)segs * 6.28318530718f;
-            dl->PrimWriteVtx(ImVec2(centre.x + std::cos(ang) * rr,
-                                    centre.y + std::sin(ang) * rr),
+            dl->PrimWriteVtx(ImVec2(centre.x + unit_cos[(size_t)s] * rr,
+                                    centre.y + unit_sin[(size_t)s] * rr),
                              uv, c);
-        }
     }
 
     // Centre fan.
