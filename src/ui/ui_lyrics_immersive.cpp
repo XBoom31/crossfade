@@ -441,6 +441,12 @@ void soft_glow(ImDrawList *dl, ImVec2 centre, float radius, ImVec4 col,
 
     const int vtx_count = 1 + (rings + 1) * segs;
     const int idx_count = segs * 3 + rings * segs * 6;
+    // Trim the outer tail whose peak alpha is below half an 8-bit step: it
+    // rounds to zero in the vertex colour anyway, yet its triangle area is a
+    // large share of a low-peak bloom (up to ~40% fill saved). Everything
+    // inside the trim keeps the exact (1 - t)^2 profile.
+    const float tail_cut = std::clamp(
+        1.0f - std::sqrt(0.5f / (255.0f * std::max(peak, 1.0e-4f))), 0.25f, 1.0f);
     // Unit-circle lookup per tessellation density: the angle set only depends
     // on `segs`, so computing sin/cos once removes thousands of per-frame
     // transcendental calls from the audio-reactive glow fans.
@@ -473,7 +479,7 @@ void soft_glow(ImDrawList *dl, ImVec2 centre, float radius, ImVec4 col,
                      ImGui::GetColorU32(ImVec4(col.x, col.y, col.z, peak)));
     for (int r = 0; r <= rings; ++r)
     {
-        const float t = (float)r / (float)rings;
+        const float t = (float)r / (float)rings * tail_cut;
         const float rr = radius * t;
         // Quadratic falloff keeps the core bright and the rim invisible.
         const float a = peak * (1.0f - t) * (1.0f - t);
@@ -3483,12 +3489,47 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
         // quads: smooth like the shader, but covering everything.
         if (ui_backdrop_visibility() > 0.001f)
         {
-            auto opaque = [view_a](const ImVec2 &p) {
-                ImVec4 c = ui_backdrop_sample(p);
+            // 126 gradient quads reuse 15 x 10 corner samples. Evaluate each
+            // corner once (instead of four times per quad) and reuse the whole
+            // grid while the backdrop inputs are unchanged.
+            struct WashGridCache
+            {
+                bool valid = false;
+                BackdropSampleInputs in;
+                int cols = 0, rows = 0;
+                ImVec4 samples[15][10];
+            };
+            static WashGridCache s_grid;
+            const int cols = 14, rows = 9;
+            const BackdropSampleInputs in = ui_backdrop_sample_inputs();
+            auto same_inputs = [](const BackdropSampleInputs &a, const BackdropSampleInputs &b) {
+                return a.tint.x == b.tint.x && a.tint.y == b.tint.y &&
+                       a.tint.z == b.tint.z && a.tint.w == b.tint.w &&
+                       a.visibility == b.visibility && a.strength == b.strength &&
+                       a.pulse == b.pulse && a.spin == b.spin && a.theme == b.theme &&
+                       a.display_w == b.display_w && a.display_h == b.display_h &&
+                       a.accent_fallback == b.accent_fallback && a.shader == b.shader;
+            };
+            if (!s_grid.valid || s_grid.cols != cols || s_grid.rows != rows ||
+                !same_inputs(s_grid.in, in))
+            {
+                for (int r = 0; r <= rows; ++r)
+                    for (int c = 0; c <= cols; ++c)
+                    {
+                        const ImVec2 p(wp.x + w * (float)c / (float)cols,
+                                       wp.y + h * (float)r / (float)rows);
+                        s_grid.samples[c][r] = ui_backdrop_sample(p);
+                    }
+                s_grid.in = in;
+                s_grid.cols = cols;
+                s_grid.rows = rows;
+                s_grid.valid = true;
+            }
+            auto opaque = [view_a](const ImVec4 &s) {
+                ImVec4 c = s;
                 c.w = view_a; // opaque at rest, fades with the takeover
                 return ui_col(c);
             };
-            const int cols = 14, rows = 9;
             for (int r = 0; r < rows; ++r)
                 for (int c = 0; c < cols; ++c)
                 {
@@ -3496,10 +3537,9 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                                     wp.y + h * (float)r / (float)rows);
                     const ImVec2 p1(wp.x + w * (float)(c + 1) / (float)cols,
                                     wp.y + h * (float)(r + 1) / (float)rows);
-                    dl->AddRectFilledMultiColor(p0, p1, opaque(p0),
-                                                opaque(ImVec2(p1.x, p0.y)),
-                                                opaque(p1),
-                                                opaque(ImVec2(p0.x, p1.y)));
+                    dl->AddRectFilledMultiColor(
+                        p0, p1, opaque(s_grid.samples[c][r]), opaque(s_grid.samples[c + 1][r]),
+                        opaque(s_grid.samples[c + 1][r + 1]), opaque(s_grid.samples[c][r + 1]));
                 }
         }
         else

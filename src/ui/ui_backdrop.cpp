@@ -1737,6 +1737,23 @@ void ui_popup_blur_apply(int index, ImVec2 display_pos, ImVec2 framebuffer_scale
     if (depth) glEnable(GL_DEPTH_TEST);
 }
 
+// True when ui_backdrop_render_shader() will overwrite every pixel this frame
+// (same guards as that function). Lets the frame skip the redundant glClear.
+bool ui_backdrop_covers_screen()
+{
+    if (!g_backdrop.use_shader || g_backdrop.shader_failed)
+        return false;
+    if (ui_backdrop_visibility() <= 0.001f)
+        return false;
+    const BackdropParams p = backdrop_params();
+    if (p.intensity <= 0.0005f || p.wash <= 0.0005f)
+        return false;
+    if (!init_backdrop_shader())
+        return false;
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    return display.x > 1.0f && display.y > 1.0f;
+}
+
 void ui_backdrop_render_shader()
 {
     if (!g_backdrop.use_shader || g_backdrop.shader_failed)

@@ -4387,8 +4387,11 @@ int app_run(int argc, char **argv)
             const auto frame_t_gl0 = frame_trace ? std::chrono::steady_clock::now()
                                                  : std::chrono::steady_clock::time_point{};
             glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
-            glClearColor(ui_c().bg.x, ui_c().bg.y, ui_c().bg.z, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
+            if (!ui_backdrop_covers_screen())
+            {
+                glClearColor(ui_c().bg.x, ui_c().bg.y, ui_c().bg.z, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
             ui_backdrop_render_shader();
             const int glass_count = ui_popup_blur_count();
             if (glass_count > 0)

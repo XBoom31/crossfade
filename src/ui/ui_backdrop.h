@@ -52,6 +52,10 @@ BackdropSampleInputs ui_backdrop_sample_inputs();
 // fades) dissolves into the real backdrop without a seam.
 ImVec4 ui_backdrop_sample(const ImVec2 &screen_pos);
 
+// True when the full-screen backdrop shader will paint every pixel this frame;
+// callers can skip glClear() in that case. Purely a performance hint.
+bool ui_backdrop_covers_screen();
+
 // 0 = fully hidden (panels opaque), 1 = fully visible (panels transparent).
 float ui_backdrop_visibility();
 

@@ -366,68 +366,153 @@ void centered_wrapped_text(const char *text, ImU32 col, float wrap_size,
     if (wrap_size <= 0.0f)
         wrap_size = font_size;
 
+    // Text never changes while a panel is open, yet the greedy wrap below
+    // measures every growing prefix at O(n^2) cost -- and this runs for every
+    // lyric line on every 60 FPS karaoke frame. Cache the break offsets per
+    // (text, font, wrap size, available width); drawing still uses the live
+    // font_size/colour/origin, so morphs and scrolling stay exact.
+    struct WrapCacheEntry
+    {
+        bool used = false;
+        uint64_t hash = 0;
+        std::string text;
+        ImFont *font = nullptr;
+        float wrap_size = 0.0f;
+        float inner_w = 0.0f;
+        std::vector<std::pair<int, int>> lines;
+    };
+    static WrapCacheEntry s_wrap_cache[256];
+    static int s_wrap_next = 0;
+    const size_t text_len = std::strlen(text);
+    uint64_t wrap_hash = 1469598103934665603ULL;
+    for (size_t i = 0; i < text_len; ++i)
+    {
+        wrap_hash ^= (unsigned char)text[i];
+        wrap_hash *= 1099511628211ULL;
+    }
+    wrap_hash ^= (uint64_t)text_len * 0x9e3779b97f4a7c15ULL;
+    uint32_t ws_bits = 0, iw_bits = 0;
+    std::memcpy(&ws_bits, &wrap_size, sizeof(ws_bits));
+    std::memcpy(&iw_bits, &inner_w, sizeof(iw_bits));
+    wrap_hash ^= ((uint64_t)ws_bits << 32) ^ (uint64_t)iw_bits;
+    wrap_hash ^= (uint64_t)(uintptr_t)font * 0xbf58476d1ce4e5b9ULL;
+
+    WrapCacheEntry *cached = nullptr;
+    if (text_len <= 2048)
+    {
+        for (WrapCacheEntry &e : s_wrap_cache)
+        {
+            if (e.used && e.hash == wrap_hash && e.font == font &&
+                e.wrap_size == wrap_size && e.inner_w == inner_w &&
+                e.text.size() == text_len &&
+                std::memcmp(e.text.data(), text, text_len) == 0)
+            {
+                cached = &e;
+                break;
+            }
+        }
+    }
+
     const ImDrawListFlags saved_flags = dl->Flags;
     dl->Flags |= ImDrawListFlags_TextNoPixelSnap;
     dl->PushClipRect(origin, ImVec2(origin.x + wrap_w, origin.y + 1.0e6f), true);
 
     float y = origin.y;
-    const char *p = text;
-    while (*p)
+    if (cached)
     {
-        while (*p == ' ')
-            ++p;
-        if (!*p)
-            break;
-
-        const char *line_start = p;
-        const char *line_end = p;
-        const char *last_space = nullptr;
-        const char *q = p;
-        while (*q)
+        for (const auto &seg : cached->lines)
         {
-            if (*q == '\n')
-            {
-                line_end = q; // forced break (long verse split)
-                break;
-            }
-            if (*q == ' ')
-                last_space = q;
-            const char *cand = q + 1;
-            float w = font->CalcTextSizeA(wrap_size, FLT_MAX, 0.0f, line_start, cand).x;
-            if (w > inner_w)
-            {
-                if (last_space && last_space > line_start)
-                    line_end = last_space; // break on the last word boundary
-                else if (q > line_start)
-                    line_end = q; // unbreakable word: break just before it
-                else
-                    line_end = cand; // single glyph wider than the line
-                break;
-            }
-            line_end = cand;
-            ++q;
+            const char *line_start = text + seg.first;
+            const char *line_end = text + seg.second;
+            float w = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, line_start, line_end).x;
+            float x = origin.x;
+            if (align < 0)
+                x = origin.x + side_pad;
+            else if (align > 0)
+                x = origin.x + wrap_w - side_pad - w;
+            else
+                x = origin.x + (wrap_w - w) * 0.5f;
+            if (x < origin.x)
+                x = origin.x;
+            dl->AddText(font, font_size, ImVec2(x, y), col, line_start, line_end);
+            y += line_h;
         }
-        if (*q == '\0')
-            line_end = q;
+    }
+    else
+    {
+        WrapCacheEntry *store = nullptr;
+        if (text_len <= 2048)
+        {
+            store = &s_wrap_cache[s_wrap_next];
+            s_wrap_next = (s_wrap_next + 1) % 256;
+            store->used = true;
+            store->hash = wrap_hash;
+            store->text.assign(text, text_len);
+            store->font = font;
+            store->wrap_size = wrap_size;
+            store->inner_w = inner_w;
+            store->lines.clear();
+        }
+        const char *p = text;
+        while (*p)
+        {
+            while (*p == ' ')
+                ++p;
+            if (!*p)
+                break;
 
-        float w = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, line_start, line_end).x;
-        float x = origin.x;
-        if (align < 0)
-            x = origin.x + side_pad;
-        else if (align > 0)
-            x = origin.x + wrap_w - side_pad - w;
-        else
-            x = origin.x + (wrap_w - w) * 0.5f;
-        if (x < origin.x)
-            x = origin.x;
-        dl->AddText(font, font_size, ImVec2(x, y), col, line_start, line_end);
-        y += line_h;
+            const char *line_start = p;
+            const char *line_end = p;
+            const char *last_space = nullptr;
+            const char *q = p;
+            while (*q)
+            {
+                if (*q == '\n')
+                {
+                    line_end = q; // forced break (long verse split)
+                    break;
+                }
+                if (*q == ' ')
+                    last_space = q;
+                const char *cand = q + 1;
+                float w = font->CalcTextSizeA(wrap_size, FLT_MAX, 0.0f, line_start, cand).x;
+                if (w > inner_w)
+                {
+                    if (last_space && last_space > line_start)
+                        line_end = last_space; // break on the last word boundary
+                    else if (q > line_start)
+                        line_end = q; // unbreakable word: break just before it
+                    else
+                        line_end = cand; // single glyph wider than the line
+                    break;
+                }
+                line_end = cand;
+                ++q;
+            }
+            if (*q == '\0')
+                line_end = q;
 
-        p = line_end;
-        if (*p == '\n')
-            ++p;
-        while (*p == ' ')
-            ++p;
+            if (store)
+                store->lines.emplace_back((int)(line_start - text), (int)(line_end - text));
+            float w = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, line_start, line_end).x;
+            float x = origin.x;
+            if (align < 0)
+                x = origin.x + side_pad;
+            else if (align > 0)
+                x = origin.x + wrap_w - side_pad - w;
+            else
+                x = origin.x + (wrap_w - w) * 0.5f;
+            if (x < origin.x)
+                x = origin.x;
+            dl->AddText(font, font_size, ImVec2(x, y), col, line_start, line_end);
+            y += line_h;
+
+            p = line_end;
+            if (*p == '\n')
+                ++p;
+            while (*p == ' ')
+                ++p;
+        }
     }
 
     dl->PopClipRect();
@@ -551,8 +636,13 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
     const float sp_wrap = font->CalcTextSizeA(wrap_size, FLT_MAX, 0.0f, " ").x;
     const float sp_draw = font->CalcTextSizeA(font_size, FLT_MAX, 0.0f, " ").x;
 
-    std::vector<float> w_wrap(words.size()), adv_wrap(words.size());
-    std::vector<float> w_draw(words.size()), adv_draw(words.size());
+    // Reused scratch (the active + background word lines call this every
+    // 60 FPS frame; avoid five heap allocations per call).
+    static std::vector<float> w_wrap, adv_wrap, w_draw, adv_draw;
+    w_wrap.resize(words.size());
+    adv_wrap.resize(words.size());
+    w_draw.resize(words.size());
+    adv_draw.resize(words.size());
     for (std::size_t i = 0; i < words.size(); ++i)
     {
         const std::string &wt = words[i].text;
@@ -566,7 +656,8 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
     }
 
     struct Row { std::size_t b, e; float draw_w; };
-    std::vector<Row> rows;
+    static std::vector<Row> rows;
+    rows.clear();
     std::size_t rb = 0;
     float rw = 0.0f;
     for (std::size_t i = 0; i < words.size(); ++i)
