@@ -30,7 +30,7 @@ A native desktop YouTube Music client written in C++17 — SDL2 + OpenGL + Dear 
 - **Room correction that measures your room.** Sweep with your phone, save a correction per room/device, and apply it in the player's audio chain. The manual EQ, room EQ, bass/treble tone trim and echo effect all run through the same chain. (PC microphone capture is Linux-only; phone measurement works with the built-in sweep page.)
 - **Party mode from phones.** Run a LAN party queue with a QR code: guests search, paste links and add songs; optional approval, limits and fair round-robin queueing. Optional Cloudflare tunnel for remote guests.
 - **Studio.** Keep notes, sections, lyrics, beat analysis and timing ideas in one project next to your music — with undo, save/relink and waveform tools. See [docs/SONGWRITING-MODE.md](docs/SONGWRITING-MODE.md).
-- **Native desktop details.** MPRIS on Linux; SMTC media keys, media flyout and toasts on Windows; Discord Rich Presence (when built with an application id); warm start with an in-app quit button; low-power mode; dark/light themes and accent colours; configurable shortcuts.
+- **Native desktop details.** MPRIS on Linux; SMTC media keys, media flyout, tray icon and toasts on Windows; Discord Rich Presence (when built with an application id); warm start with a system tray icon on Windows and an in-app quit button; low-power mode; dark/light themes and accent colours; configurable shortcuts.
 
 ## Screenshots
 
@@ -57,7 +57,7 @@ A native desktop YouTube Music client written in C++17 — SDL2 + OpenGL + Dear 
 
 The Windows build includes a bundled runtime (SDL2, libmpv, FFmpeg, optional ONNX Runtime/DirectML) and media controls through SMTC. You do not need admin rights. Low-power-on-battery, room EQ and the other platform-specific notes are honest about what works where.
 
-> Closing the window keeps a warm background instance running by default. Quit it from **Settings → System → Warm start → Quit crossfade**, or turn off Warm start there.
+> Closing the window hides crossfade to the Windows system tray and keeps a warm background instance running by default. Click the tray icon to reopen it, right-click it to play/pause, skip or quit, or turn off Warm start in **Settings → System → Warm start**.
 
 ### Linux
 

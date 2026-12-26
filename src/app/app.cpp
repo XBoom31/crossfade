@@ -72,6 +72,7 @@
 #include <gio/gio.h>
 #else
 #include "notifications.h"
+#include "tray_icon.h"
 #include <SDL_syswm.h>
 #include <windows.h>
 #include <tlhelp32.h>
@@ -132,6 +133,7 @@ static void handle_accent_signal(int)
 // Single-instance commands delivered by the warm-start accept thread. Main
 // loop values: 0 none, 1 show, 2 hide, 3 toggle, 4 quit.
 static std::atomic<int> g_warm_command{0};
+static std::atomic<int> g_tray_command{0};
 static std::atomic<bool> g_sdl_ready{false};
 // A maximised window puts its bottom bar inside the shell's dock autohide
 // input region. Track that condition so the layout can reserve a small
@@ -1794,6 +1796,42 @@ int app_run(int argc, char **argv)
         g_state.repaint_requested = true;
     };
 
+#ifdef P100_WINDOWS
+    {
+        auto tray_wake = []() {
+            SDL_Event ev{};
+            ev.type = SDL_USEREVENT;
+            SDL_PushEvent(&ev);
+        };
+        tray_icon::Callbacks tray_callbacks;
+        tray_callbacks.show = [&]() {
+            g_tray_command.store(1, std::memory_order_release);
+            tray_wake();
+        };
+        tray_callbacks.toggle_play = [&]() {
+            g_tray_command.store(2, std::memory_order_release);
+            tray_wake();
+        };
+        tray_callbacks.next = [&]() {
+            g_tray_command.store(3, std::memory_order_release);
+            tray_wake();
+        };
+        tray_callbacks.previous = [&]() {
+            g_tray_command.store(4, std::memory_order_release);
+            tray_wake();
+        };
+        tray_callbacks.quit = [&]() {
+            g_tray_command.store(5, std::memory_order_release);
+            tray_wake();
+        };
+        std::string tray_error;
+        if (!tray_icon::install(tray_callbacks, &tray_error))
+            DLOG("tray icon unavailable: %s", tray_error.c_str());
+        else if (!tray_error.empty())
+            DLOG("tray icon: %s", tray_error.c_str());
+    }
+#endif
+
     auto last_save_time = std::chrono::steady_clock::now();
     auto last_frame_time = last_save_time;
     auto next_frame = last_save_time;
@@ -1872,6 +1910,44 @@ int app_run(int argc, char **argv)
                 hide_window();
             continue;
         }
+        if (int tray_cmd = g_tray_command.exchange(0, std::memory_order_acquire))
+        {
+            switch (tray_cmd)
+            {
+            case 1: show_window(); break;
+            case 2:
+                if (g_state.playing)
+                    g_state.user_pause_requested = true;
+                else
+                    g_state.user_play_requested = true;
+                break;
+            case 3: g_state.next_requested = true; break;
+            case 4: g_state.prev_requested = true; break;
+            case 5: g_state.quit_requested.store(true); break;
+            default: break;
+            }
+            g_state.repaint_requested = true;
+            continue;
+        }
+#ifdef P100_WINDOWS
+        {
+            static bool s_tray_synced = false;
+            static bool s_tray_playing = false;
+            static std::string s_tray_title;
+            static std::string s_tray_artist;
+            const bool tray_playing = g_state.playing.load();
+            if (!s_tray_synced || tray_playing != s_tray_playing ||
+                g_state.current_title != s_tray_title ||
+                g_state.current_artist != s_tray_artist)
+            {
+                s_tray_playing = tray_playing;
+                s_tray_title = g_state.current_title;
+                s_tray_artist = g_state.current_artist;
+                s_tray_synced = true;
+                tray_icon::update(s_tray_playing, s_tray_title, s_tray_artist);
+            }
+        }
+#endif
 
         // Frame profiler timestamps. When frame_trace is false every ternary
         // takes the cheap empty time_point branch; no extra clock calls are
@@ -2299,7 +2375,7 @@ int app_run(int argc, char **argv)
                                 show_notification(
                                     "crossfade is still running",
 #ifdef P100_WINDOWS
-                                    "Reopen it from the Start Menu, or quit from Settings -> System -> Warm start.");
+                                    "Click the crossfade icon in the system tray to reopen it, or right-click it to play, pause or quit.");
 #else
                                     "Reopen it with `crossfade`, or quit from Settings -> System -> Warm start.");
 #endif
@@ -4303,6 +4379,10 @@ int app_run(int argc, char **argv)
     discard_recording();
 
     // ---- Cleanup ----
+    DLOG("shutdown: tray");
+#ifdef P100_WINDOWS
+    tray_icon::uninstall();
+#endif
     DLOG("shutdown: party stop");
     warm_start::stop_server();
     party_stop();

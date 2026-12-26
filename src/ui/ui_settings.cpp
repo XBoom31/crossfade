@@ -4472,13 +4472,17 @@ void draw_settings_panel(AppState &state)
                 state.settings.warm_start_mode = mode;
                 save = true;
             }
+#ifdef P100_WINDOWS
+            if (settings_toggle_row("##warm_close", "Closing the window keeps running",
+                                    &state.settings.warm_close_hides,
+                                    "Hide to the system tray instead of quitting when the window is closed."))
+                save = true;
+            settings_help("Closing the window hides crossfade to the system tray. Click the tray icon to reopen it; right-click it to play, pause, skip or quit. You can also quit with the button below.");
+#else
             if (settings_toggle_row("##warm_close", "Closing the window keeps running",
                                     &state.settings.warm_close_hides,
                                     "Hide instead of quitting when the window is closed."))
                 save = true;
-#ifdef P100_WINDOWS
-            settings_help("Reopen from the Start Menu. Quit background instances with the button below.");
-#else
             settings_help("xinitrc: `crossfade --warm &`. Later: `crossfade` shows it, `crossfade --toggle` hides/shows, `crossfade --quit` exits.");
 #endif
             if (ui_ghost_button("Quit crossfade", ImVec2(170.0f * m.layout_scale, m.control_h)))

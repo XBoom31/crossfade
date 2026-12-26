@@ -21,6 +21,7 @@ blocks in the sources are the implementation.
 | Notifications | WinRT toasts from a dedicated worker thread; the AUMID display name/icon is registered under `HKCU\Software\Classes\AppUserModelId`, so no Start-menu shortcut is required |
 | MPRIS | `win32/mpris_windows.cpp` maps the same surface onto System Media Transport Controls (`win32/media_session.cpp`): media keys, media flyout, lock screen, timeline seek |
 | Warm start | Per-user, per-session named pipe (`\\.\pipe\crossfade-warm-<user>-<session>`): `show`/`hide`/`toggle`/`quit` from a second launch, no console |
+| System tray | `win32/tray_icon.cpp` owns a hidden message window on its own thread: click to restore, right-click menu for show, play/pause, next, previous and quit; tooltip shows the current track; re-registers after Explorer restarts |
 | Downloads | `yt-dlp[default]` (EJS) plus a bundled `deno.exe`; yt-dlp is launched directly (no `cmd.exe`), falls back to the cookie-free `visionos` client, and logs failures to `<config>/downloads.log` |
 | Console window | The app links as a GUI subsystem binary; helper processes (Python backend, yt-dlp, curl, login) are launched with `CREATE_NO_WINDOW` (`src/core/win_process.cpp`) |
 | Discord RPC | Shared `src/net/discord_rpc.cpp` speaks the same framed IPC over the named pipe `\\.\pipe\discord-ipc-N` (Unix socket on Linux); built-in application id comes from `-DCROSSFADE_DISCORD_CLIENT_ID` |
@@ -45,6 +46,13 @@ Desktop integration is implemented natively:
   from the registered AppUserModelID. Delivery happens on a worker thread so
   the mpv event thread never blocks on COM. The Settings → Notifications
   toggle still applies.
+
+- **System tray** — closing the window keeps the warm background instance
+  running and leaves a crossfade icon in the notification area
+  (`win32/tray_icon.cpp`). Left-click or double-click restores the window;
+  right-click offers Show, Play/Pause, Next track, Previous track and Quit.
+  The tooltip follows the current track and updates to "(paused)" when
+  paused; the icon re-registers if Explorer restarts.
 
 Discord Rich Presence uses the same presence UI as Linux (only shown as
 configured when a public application id is compiled in or supplied through
