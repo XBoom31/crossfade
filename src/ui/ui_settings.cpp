@@ -29,6 +29,7 @@
 #include "data_transfer.h"
 #include "power.h"
 #include "updater.h"
+#include "discord_rpc.h"
 #include "misc/cpp/imgui_stdlib.h"
 #include "imgui_internal.h"
 #include <fstream>
@@ -1066,10 +1067,7 @@ static std::string auth_helper_script()
 static std::string auth_quote(const std::string &value)
 {
 #ifdef P100_WINDOWS
-    std::string out = "\"";
-    for (char c : value)
-        out += (c == '"') ? "\\\"" : std::string(1, c);
-    return out + "\"";
+    return winproc::quote_arg(value);
 #else
     std::string out = "'";
     for (char c : value)
@@ -1111,7 +1109,7 @@ static int auth_capture(const std::vector<std::string> &args, std::string &out)
 {
     out.clear();
 #ifdef P100_WINDOWS
-    return winproc::system_hidden_capture(auth_join(args), out);
+    return winproc::direct_capture(auth_join(args), out);
 #else
     const std::string cmd = auth_join(args) + " 2>&1";
     FILE *pipe = popen(cmd.c_str(), "r");
@@ -3237,9 +3235,9 @@ void draw_settings_panel(AppState &state)
                                 &state.settings.playback_pitch_follows_speed,
                                 "When on, speeding up raises the pitch and slowing down lowers it, like a record or tape. Off keeps the original pitch while changing tempo."))
             save = true;
-        if (settings_toggle_row("##vol_norm", "Volume normalization",
+        if (settings_toggle_row("##vol_norm", "Dynamic loudness smoothing",
                                 &state.settings.volume_normalization,
-                                "Even out loudness between tracks with EBU R128 loudnorm. Takes effect immediately."))
+                                "Uses single-pass EBU R128 loudnorm to smooth level differences within each track. This is not ReplayGain or album/track loudness matching, and it does not cache measured LUFS."))
             save = true;
         if (settings_toggle_row("##skip_silence", "Skip silence",
                                 &state.settings.skip_silence,
@@ -3447,10 +3445,20 @@ void draw_settings_panel(AppState &state)
                                 &state.settings.playlist_pull,
                                 "Pull your account playlists into the Playlists panel on open (cached, read-only). Turning this off leaves them to a manual refresh."))
             save = true;
-        if (settings_toggle_row("##discord_rpc", "Discord Rich Presence",
-                                &state.settings.discord_rpc_enabled,
-                                "Shows the current track in your Discord profile. Uses the built-in crossfade app; no setup needed."))
-            save = true;
+        if (discord_rpc_configured())
+        {
+            if (settings_toggle_row("##discord_rpc", "Discord Rich Presence",
+                                    &state.settings.discord_rpc_enabled,
+                                    "Shows the current track in your Discord profile. Uses the built-in crossfade app; no setup needed."))
+                save = true;
+        }
+        else
+        {
+            settings_row_label("Discord Rich Presence", "Not configured",
+                               "This build has no Discord application id. Build with "
+                               "-DCROSSFADE_DISCORD_CLIENT_ID=<id> or set "
+                               "P100_DISCORD_CLIENT_ID to enable it.");
+        }
         ImGui::Dummy(ImVec2(0.0f, m.space_2));
         if (settings_toggle_row("##notifications", "Desktop notifications",
                                 &state.settings.show_notifications,

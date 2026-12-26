@@ -240,17 +240,23 @@ std::chrono::steady_clock::time_point g_loading_since;
 
 
 // ---- Discord Rich Presence ----
-// Env var wins over the Settings field so a headless/production install can
-// force an id without editing settings.json.
+// The public application id is baked in at build time; the env var is only a
+// developer override. The Settings toggle always wins.
 static void discord_apply_client_id()
 {
-    const char *env = getenv("P100_DISCORD_CLIENT_ID");
     std::string id;
-    if (env && *env)
-        id = env;
-    else if (g_state.settings.discord_rpc_enabled)
-        id = kDefaultDiscordClientId;
-    discord_rpc_start(id);
+    if (g_state.settings.discord_rpc_enabled)
+    {
+        const char *env = getenv("P100_DISCORD_CLIENT_ID");
+        if (env && *env)
+            id = env;
+        else
+            id = kDefaultDiscordClientId;
+    }
+    if (id.empty())
+        discord_rpc_stop();
+    else
+        discord_rpc_start(id);
 }
 
 // While a crossfade runs, the incoming track lives on the helper player.

@@ -31,16 +31,61 @@ std::string shell_command(const std::string &command)
     return "cmd.exe /c " + command;
 }
 
+HANDLE open_nul(DWORD access, SECURITY_ATTRIBUTES &sa)
+{
+    return CreateFileW(L"NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                       OPEN_EXISTING, 0, nullptr);
+}
+
+} // namespace
+
+std::wstring utf8_to_wide(const std::string &text)
+{
+    if (text.empty())
+        return std::wstring();
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                           text.data(), (int)text.size(), nullptr, 0);
+    if (needed > 0)
+    {
+        std::wstring out((size_t)needed, L'\0');
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), (int)text.size(),
+                            out.data(), needed);
+        return out;
+    }
+    // Fall back to the active code page for legacy/non-UTF-8 environment values.
+    const int fallback = MultiByteToWideChar(CP_ACP, 0, text.data(), (int)text.size(),
+                                             nullptr, 0);
+    if (fallback <= 0)
+        return std::wstring();
+    std::wstring out((size_t)fallback, L'\0');
+    MultiByteToWideChar(CP_ACP, 0, text.data(), (int)text.size(), out.data(), fallback);
+    return out;
+}
+
 std::string quote_arg(const std::string &arg)
 {
     std::string out = "\"";
+    size_t backslashes = 0;
     for (char c : arg)
     {
+        if (c == '\\')
+        {
+            ++backslashes;
+            continue;
+        }
         if (c == '"')
-            out += "\\\"";
-        else
-            out += c;
+        {
+            out.append(backslashes * 2 + 1, '\\');
+            out += '"';
+            backslashes = 0;
+            continue;
+        }
+        out.append(backslashes, '\\');
+        backslashes = 0;
+        out += c;
     }
+    // Backslashes before the closing quote must be doubled.
+    out.append(backslashes * 2, '\\');
     out += '"';
     return out;
 }
@@ -57,23 +102,15 @@ std::string join_argv(const std::vector<std::string> &args)
     return line;
 }
 
-HANDLE open_nul(DWORD access, SECURITY_ATTRIBUTES &sa)
-{
-    return CreateFileA("NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
-                       OPEN_EXISTING, 0, nullptr);
-}
-
-} // namespace
-
 int system_hidden(const std::string &command)
 {
-    std::string cmdline = shell_command(command);
+    std::wstring cmdline = utf8_to_wide(shell_command(command));
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE nul_in = open_nul(GENERIC_READ, sa);
     HANDLE nul_out = open_nul(GENERIC_WRITE, sa);
 
-    STARTUPINFOA si{};
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
     si.wShowWindow = SW_HIDE;
@@ -82,7 +119,7 @@ int system_hidden(const std::string &command)
     si.hStdError = nul_out;
 
     PROCESS_INFORMATION pi{};
-    BOOL ok = CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+    BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     if (nul_in)
         CloseHandle(nul_in);
@@ -103,7 +140,35 @@ int run_argv_hidden(const std::vector<std::string> &args)
 {
     if (args.empty())
         return -1;
-    return system_hidden(join_argv(args));
+    std::wstring cmdline = utf8_to_wide(join_argv(args));
+
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE nul_in = open_nul(GENERIC_READ, sa);
+    HANDLE nul_out = open_nul(GENERIC_WRITE, sa);
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
+    si.wShowWindow = SW_HIDE;
+    si.hStdInput = nul_in;
+    si.hStdOutput = nul_out;
+    si.hStdError = nul_out;
+
+    PROCESS_INFORMATION pi{};
+    const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                                   CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    if (nul_in)
+        CloseHandle(nul_in);
+    if (nul_out)
+        CloseHandle(nul_out);
+    if (!ok)
+        return -1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
 }
 
 int system_hidden_capture(const std::string &command, std::string &output)
@@ -128,13 +193,13 @@ bool spawn_argv_hidden(const std::vector<std::string> &args, bool hidden)
     if (args.empty())
         return false;
 
-    std::string cmdline = join_argv(args);
+    std::wstring cmdline = utf8_to_wide(join_argv(args));
 
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
     HANDLE nul_in = open_nul(GENERIC_READ, sa);
     HANDLE nul_out = open_nul(GENERIC_WRITE, sa);
 
-    STARTUPINFOA si{};
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES;
     si.wShowWindow = hidden ? SW_HIDE : SW_SHOWNORMAL;
@@ -143,7 +208,7 @@ bool spawn_argv_hidden(const std::vector<std::string> &args, bool hidden)
     si.hStdError = nul_out;
 
     PROCESS_INFORMATION pi{};
-    BOOL ok = CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+    BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     if (nul_in)
         CloseHandle(nul_in);
@@ -198,7 +263,7 @@ static FILE *spawn_pipe(const std::string &cmdline, const char *mode)
 
     HANDLE nul = open_nul(GENERIC_READ, sa);
 
-    STARTUPINFOA si{};
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
@@ -207,8 +272,8 @@ static FILE *spawn_pipe(const std::string &cmdline, const char *mode)
     si.hStdError = write_end;
 
     PROCESS_INFORMATION pi{};
-    std::string command_line = cmdline; // CreateProcess may modify the buffer
-    BOOL ok = CreateProcessA(nullptr, command_line.data(), nullptr, nullptr, TRUE,
+    std::wstring command_line = utf8_to_wide(cmdline); // CreateProcess may modify the buffer
+    BOOL ok = CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     if (nul)
         CloseHandle(nul);

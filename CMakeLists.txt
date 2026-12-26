@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(crossfade VERSION 0.8.2 LANGUAGES C CXX)
 
+# Public Discord application id for Rich Presence. Empty means the built-in
+# toggle stays disabled; set -DCROSSFADE_DISCORD_CLIENT_ID=<id> to ship one.
+set(CROSSFADE_DISCORD_CLIENT_ID "" CACHE STRING
+    "Public Discord application id for Rich Presence (empty disables the built-in app)")
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -394,6 +399,10 @@ target_compile_definitions(crossfade PRIVATE
     SQLITE_OMIT_LOAD_EXTENSION=1
     SQLITE_THREADSAFE=1
 )
+if(CROSSFADE_DISCORD_CLIENT_ID)
+    target_compile_definitions(crossfade PRIVATE
+        CROSSFADE_DISCORD_CLIENT_ID="${CROSSFADE_DISCORD_CLIENT_ID}")
+endif()
 
 target_include_directories(crossfade PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
@@ -480,6 +489,8 @@ install(FILES
     p100-backend.py
     p100-backend-oauth.py
     requirements.txt
+    LICENSE
+    THIRD-PARTY-NOTICES.md
     DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade
 )
 install(DIRECTORY py/cf_backend
@@ -536,6 +547,9 @@ if(CROSSFADE_BUILD_TESTS)
             src/party/${party_test}.cpp)
         if(party_test STREQUAL "party_tunnel")
             target_sources(test_party_tunnel PRIVATE src/core/tunables.cpp src/data/paths.cpp)
+            if(WIN32)
+                target_sources(test_party_tunnel PRIVATE src/core/win_process.cpp)
+            endif()
         endif()
         p100_test(test_${party_test})
         add_test(NAME ${party_test} COMMAND test_${party_test})
@@ -640,6 +654,9 @@ if(CROSSFADE_BUILD_TESTS)
         src/core/lyrics_clock.cpp src/net/sha256.cpp src/data/paths.cpp)
     p100_test(test_align)
     target_link_libraries(test_align crossfade_align_core)
+    if(WIN32)
+        target_sources(test_align PRIVATE src/core/win_process.cpp)
+    endif()
     crossfade_copy_onnx_runtime(test_align)
     add_test(NAME align COMMAND test_align)
 

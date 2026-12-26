@@ -31,6 +31,10 @@
 
 #ifdef P100_WINDOWS
 #include "win_process.h"
+#else
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 // ---- Playlist export (M3U / XSPF) ----
@@ -229,8 +233,19 @@ static void start_spotify_login(AppState &state)
     });
 #else
     tasks::spawn([sp, script]() {
-        const std::string cmd = "python3 \"" + script + "\" --spotify";
-        const int rc = std::system(cmd.c_str());
+        int rc = -1;
+        const pid_t pid = fork();
+        if (pid == 0)
+        {
+            execlp("python3", "python3", script.c_str(), "--spotify", (char *)nullptr);
+            _exit(127);
+        }
+        if (pid > 0)
+        {
+            int status = 0;
+            if (waitpid(pid, &status, 0) == pid && WIFEXITED(status))
+                rc = WEXITSTATUS(status);
+        }
         finish_spotify_login(*sp, rc);
     });
 #endif

@@ -32,17 +32,7 @@ constexpr double kPi = 3.14159265358979323846;
 std::string shell_quote(const std::string &s)
 {
 #ifdef P100_WINDOWS
-    if (!s.empty() && s.find_first_of(" \t\n\v\"&|<>()^") == std::string::npos)
-        return s;
-    std::string out = "\"";
-    for (char c : s)
-    {
-        if (c == '"')
-            out += "\\\"";
-        else
-            out += c;
-    }
-    return out + "\"";
+    return winproc::quote_arg(s);
 #else
     std::string out = "'";
     for (char c : s)
@@ -67,13 +57,12 @@ std::string find_ffmpeg()
     const char *exe = "ffmpeg";
 #endif
     auto works = [](const std::string &path) {
-        const std::string cmd = shell_quote(path) + " -version" +
 #ifdef P100_WINDOWS
-                                " >NUL 2>&1";
+        return winproc::run_argv_hidden({path, "-version"}) == 0;
 #else
-                                " >/dev/null 2>&1";
-#endif
+        const std::string cmd = shell_quote(path) + " -version" + " >/dev/null 2>&1";
         return std::system(cmd.c_str()) == 0;
+#endif
     };
     static std::string cached;
     if (!cached.empty())
@@ -116,7 +105,7 @@ bool run_capture(const std::string &command, std::string &output, int &exit_code
 {
     output.clear();
 #ifdef P100_WINDOWS
-    exit_code = winproc::system_hidden_capture(command, output);
+    exit_code = winproc::direct_capture(command, output);
 #else
     FILE *pipe = popen((command + " 2>&1").c_str(), "r");
     if (!pipe)
@@ -135,10 +124,10 @@ bool run_capture(const std::string &command, std::string &output, int &exit_code
 
 int run_silent(const std::vector<std::string> &args)
 {
-    const std::string cmd = join_args(args);
 #ifdef P100_WINDOWS
-    return winproc::system_hidden(cmd);
+    return winproc::run_argv_hidden(args);
 #else
+    const std::string cmd = join_args(args);
     return std::system(cmd.c_str());
 #endif
 }
@@ -328,7 +317,7 @@ bool probe_audio_duration(const std::string &audio_path, double &duration_sec,
     const std::string ffmpeg = find_ffmpeg();
     std::string output;
     int code = 0;
-    run_capture(shell_quote(ffmpeg) + " -hide_banner -i " + shell_quote(audio_path), output, code);
+    run_capture(join_args({ffmpeg, "-hide_banner", "-i", audio_path}), output, code);
     const size_t at = output.find("Duration:");
     if (at == std::string::npos)
     {

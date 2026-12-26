@@ -95,7 +95,12 @@ bool p100_ensure_config_dir()
 {
     std::string dir = p100_config_dir();
     if (is_dir(dir))
+    {
+#ifndef P100_WINDOWS
+        chmod(dir.c_str(), 0700); // also tighten installs created by older builds
+#endif
         return true;
+    }
     // One-time migration from the project's previous name: move the whole
     // legacy p100 config dir (auth, settings, caches, history) so existing
     // installs keep working under the crossfade name.
@@ -111,7 +116,12 @@ bool p100_ensure_config_dir()
             std::error_code mv_ec;
             fs::rename(legacy, dir, mv_ec);
             if (!mv_ec)
+            {
+#ifndef P100_WINDOWS
+                chmod(dir.c_str(), 0700);
+#endif
                 return true;
+            }
             // Cross-device rename can fail; fall through to a fresh dir.
         }
     }
@@ -168,8 +178,8 @@ std::string p100_share_dir()
 
 #ifdef P100_WINDOWS
     {
-        char cwd[MAX_PATH];
-        if (GetCurrentDirectoryA(MAX_PATH, cwd))
+        char cwd[32768];
+        if (GetCurrentDirectoryA((DWORD)sizeof(cwd), cwd))
             candidates.push_back(cwd);
     }
 #else

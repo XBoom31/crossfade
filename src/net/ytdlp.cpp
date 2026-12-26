@@ -488,8 +488,8 @@ static std::vector<std::string> base_dirs()
 #endif
 #ifdef P100_WINDOWS
     {
-        char cwd[MAX_PATH];
-        if (GetCurrentDirectoryA(MAX_PATH, cwd))
+        char cwd[32768];
+        if (GetCurrentDirectoryA((DWORD)sizeof(cwd), cwd))
             dirs.push_back(cwd);
     }
 #else
@@ -712,12 +712,9 @@ static JsRuntime find_js_runtime()
 static std::string shell_quote(const std::string &value)
 {
 #ifdef P100_WINDOWS
-    // cmd.exe (used by system/popen) wants double quotes.
-    std::string out = "\"";
-    for (char c : value)
-        out += c;
-    out += "\"";
-    return out;
+    // Commands run directly via CreateProcessW (no cmd.exe), so use the
+    // standard Windows argv quoting rules (escapes quotes/trailing slashes).
+    return winproc::quote_arg(value);
 #else
     std::string out = "'";
     for (char c : value)
@@ -1046,19 +1043,20 @@ static bool spawn_backend(BackendChannel &ch)
 
     // Backend stderr -> the same log file the POSIX child uses.
     p100_ensure_config_dir();
-    HANDLE err_handle = CreateFileA((p100_config_dir() + "/backend.log").c_str(),
+    HANDLE err_handle = CreateFileW(winproc::utf8_to_wide(p100_config_path("backend.log")).c_str(),
                                     FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                     &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
-    std::string cmdline = "\"" + python + "\" \"" + script + "\"";
-    STARTUPINFOA si = {};
+    std::string cmdline = winproc::join_argv({python, script});
+    STARTUPINFOW si = {};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
     si.hStdInput = in_read;
     si.hStdOutput = out_write;
     si.hStdError = err_handle ? err_handle : GetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION pi = {};
-    BOOL ok = CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+    std::wstring wide_cmdline = winproc::utf8_to_wide(cmdline);
+    BOOL ok = CreateProcessW(nullptr, wide_cmdline.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     if (in_read)
         CloseHandle(in_read);
@@ -2760,63 +2758,45 @@ static std::string cookie_arg()
     if (!header.empty())
     {
         const std::string exported = p100_config_path("ytdlp-cookies.txt");
-        const std::string temp = exported + ".tmp";
         const long long expire =
             (long long)std::time(nullptr) + 30LL * 24 * 3600;
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (out)
+        std::ostringstream out;
+        out << "# Netscape HTTP Cookie File\n";
+        std::size_t pos = 0;
+        while (pos <= header.size())
         {
-            out << "# Netscape HTTP Cookie File\n";
-            std::size_t pos = 0;
-            while (pos <= header.size())
+            const std::size_t end = header.find(';', pos);
+            std::string part = header.substr(
+                pos, end == std::string::npos ? std::string::npos : end - pos);
+            const std::size_t eq = part.find('=');
+            if (eq != std::string::npos && eq > 0)
             {
-                const std::size_t end = header.find(';', pos);
-                std::string part = header.substr(
-                    pos, end == std::string::npos ? std::string::npos : end - pos);
-                const std::size_t eq = part.find('=');
-                if (eq != std::string::npos && eq > 0)
-                {
-                    std::string name = part.substr(0, eq);
-                    std::string value = part.substr(eq + 1);
-                    auto clean = [](std::string s) {
-                        s.erase(std::remove_if(s.begin(), s.end(),
-                                               [](char c) {
-                                                   return c == '\t' || c == '\r' ||
-                                                          c == '\n';
-                                               }),
-                                s.end());
-                        return s;
-                    };
-                    name = clean(name);
-                    value = clean(value);
-                    out << ".youtube.com\tTRUE\t/\tTRUE\t" << expire << '\t'
-                        << name << '\t' << value << '\n';
-                    out << ".google.com\tTRUE\t/\tTRUE\t" << expire << '\t'
-                        << name << '\t' << value << '\n';
-                }
-                if (end == std::string::npos)
-                    break;
-                pos = end + 1;
+                std::string name = part.substr(0, eq);
+                std::string value = part.substr(eq + 1);
+                auto clean = [](std::string s) {
+                    s.erase(std::remove_if(s.begin(), s.end(),
+                                           [](char c) {
+                                               return c == '\t' || c == '\r' ||
+                                                      c == '\n';
+                                           }),
+                            s.end());
+                    return s;
+                };
+                name = clean(name);
+                value = clean(value);
+                out << ".youtube.com\tTRUE\t/\tTRUE\t" << expire << '\t'
+                    << name << '\t' << value << '\n';
+                out << ".google.com\tTRUE\t/\tTRUE\t" << expire << '\t'
+                    << name << '\t' << value << '\n';
             }
-            out.close();
-#ifndef P100_WINDOWS
-            if (chmod(temp.c_str(), 0600) != 0)
-            {
-                std::remove(temp.c_str());
-                return " --cookies-from-browser " + g_ytdl_browser;
-            }
-#endif
-            std::error_code ec;
-            std::filesystem::rename(temp, exported, ec);
-            if (!ec)
-            {
-#ifndef P100_WINDOWS
-                chmod(exported.c_str(), 0600);
-#endif
-                return " --cookies \"" + exported + "\"";
-            }
-            std::filesystem::remove(temp, ec);
+            if (end == std::string::npos)
+                break;
+            pos = end + 1;
         }
+        // Secret material: write atomically with 0600 from the start on POSIX
+        // (Windows keeps it in the per-user AppData ACL).
+        if (atomic_file::replace_private_text(exported, out.str()))
+            return " --cookies " + shell_quote(exported);
     }
     return " --cookies-from-browser " + g_ytdl_browser;
 }
@@ -2828,7 +2808,7 @@ static std::string js_runtime_arg()
     const JsRuntime runtime = find_js_runtime();
     if (runtime.name.empty() || runtime.path.empty())
         return "";
-    return " --js-runtimes \"" + runtime.name + ":" + runtime.path + "\"";
+    return " --js-runtimes " + shell_quote(runtime.name + ":" + runtime.path);
 }
 
 // Run a shell command and capture combined stdout/stderr so a yt-dlp failure
@@ -4726,7 +4706,8 @@ std::string get_cached_audio_path(const std::string &video_id)
         return native_path;
 
     const std::string url = "https://www.youtube.com/watch?v=" + video_id;
-    const std::string output = " -o \"" + dir + "/" + video_id + ".%(ext)s\" ";
+    const std::string output =
+        " -o " + shell_quote(dir + "/" + video_id + ".%(ext)s") + " ";
     const std::string base = shell_quote(ytdlp_bin()) +
                              " -f bestaudio --no-progress --socket-timeout 15 --retries 2" +
                              js_runtime_arg();
@@ -6002,9 +5983,11 @@ std::string get_cached_video_path(const std::string &video_id, int max_height)
         "bv*[vcodec^=avc1][height<=" + hs + "]+ba/"
         "bv*[height<=" + hs + "]+ba/b[height<=" + hs + "]";
     const std::string url = "https://www.youtube.com/watch?v=" + video_id;
-    const std::string output = " -o \"" + dir + "/" + video_id + ".%(ext)s\" ";
-    const std::string base = shell_quote(ytdlp_bin()) + " -f \"" + format +
-                             "\" --merge-output-format mp4 --no-progress "
+    const std::string output =
+        " -o " + shell_quote(dir + "/" + video_id + ".%(ext)s") + " ";
+    const std::string base = shell_quote(ytdlp_bin()) + " -f " +
+                             shell_quote(format) +
+                             " --merge-output-format mp4 --no-progress "
                              "--socket-timeout 15 --retries 2" + js_runtime_arg();
 
     struct Attempt

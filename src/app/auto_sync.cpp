@@ -45,6 +45,7 @@
 #include <windows.h>
 #include <io.h>
 #include <fcntl.h>
+#include "win_process.h"
 #else
 #include <errno.h>
 #include <signal.h>
@@ -631,15 +632,7 @@ void parse_progress_line(const std::string &raw_line)
 std::string quote_arg(const std::string &arg)
 {
 #ifdef P100_WINDOWS
-    std::string out = "\"";
-    for (char c : arg)
-    {
-        if (c == '"')
-            out += "\\\"";
-        else
-            out += c;
-    }
-    return out + "\"";
+    return winproc::quote_arg(arg);
 #else
     std::string out = "'";
     for (char c : arg)
@@ -777,9 +770,9 @@ ProcessResult run_process_and_read(const Job &job)
         return res;
     }
     SetHandleInformation(read_end, HANDLE_FLAG_INHERIT, 0);
-    HANDLE nul = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                              OPEN_EXISTING, 0, nullptr);
-    STARTUPINFOA si{};
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
@@ -787,8 +780,8 @@ ProcessResult run_process_and_read(const Job &job)
     si.hStdOutput = write_end;
     si.hStdError = write_end;
     PROCESS_INFORMATION pi{};
-    std::string mutable_cmd = cmdline;
-    BOOL ok = CreateProcessA(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
+    std::wstring mutable_cmd = winproc::utf8_to_wide(cmdline);
+    BOOL ok = CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, TRUE,
                              CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
     if (nul)
         CloseHandle(nul);

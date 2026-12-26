@@ -264,8 +264,9 @@ void discord_worker()
                 fail_streak = 6;
             int backoff_s = (1 << fail_streak); // 2,4,8,16,32,64
             std::unique_lock<std::mutex> lock(g_mutex);
-            g_cv.wait_for(lock, std::chrono::seconds(backoff_s),
-                          [] { return g_presence_dirty; });
+            g_cv.wait_for(lock, std::chrono::seconds(backoff_s), [&] {
+                return g_presence_dirty || g_client_id != client_id;
+            });
             g_presence_dirty = false;
             continue;
         }
@@ -276,8 +277,9 @@ void discord_worker()
         {
             close_ipc(fd);
             std::unique_lock<std::mutex> lock(g_mutex);
-            g_cv.wait_for(lock, std::chrono::seconds(2),
-                          [] { return g_presence_dirty; });
+            g_cv.wait_for(lock, std::chrono::seconds(2), [&] {
+                return g_presence_dirty || g_client_id != client_id;
+            });
             g_presence_dirty = false;
             continue;
         }
@@ -291,16 +293,16 @@ void discord_worker()
             bool beat = false;
             {
                 std::unique_lock<std::mutex> lock(g_mutex);
-                long long now = (long long)time(nullptr);
                 if (!g_presence_dirty &&
-                    !g_cv.wait_for(lock, std::chrono::seconds(15),
-                                   [] { return g_presence_dirty; }))
+                    !g_cv.wait_for(lock, std::chrono::seconds(15), [&] {
+                        return g_presence_dirty || g_client_id.empty() ||
+                               g_client_id != client_id;
+                    }))
                 {
                     beat = true;
                 }
                 g_presence_dirty = false;
                 p = g_presence;
-                (void)now;
             }
             long long now = (long long)time(nullptr);
             if (beat && now - last_beat < 15)
@@ -309,6 +311,11 @@ void discord_worker()
             if (!send_frame(fd, OP_FRAME, payload) || !skip_frame(fd))
                 break; // socket broke: reconnect
             last_beat = now;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                if (g_client_id.empty() || g_client_id != client_id)
+                    break; // toggled off or id changed: reconnect/clear
+            }
         }
         close_ipc(fd);
     }
@@ -323,9 +330,14 @@ void discord_rpc_start(const std::string &client_id)
         return;
     if (g_running.load())
     {
-        // Restart with a different client id: the old worker keeps polling
-        // g_client_id on its next handshake, so just swap the id.
+        // Restart with a different client id: the old worker clears its
+        // presence and reconnects with the new id (an empty id parks it).
         g_client_id = client_id;
+        if (client_id.empty())
+        {
+            g_presence.active = false;
+            g_presence_dirty = true;
+        }
         g_cv.notify_all();
         return;
     }
@@ -350,7 +362,7 @@ void discord_rpc_stop()
 {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_client_id.clear();
-    g_presence.active = false;
+    g_presence = DiscordPresence{};
     g_presence_dirty = true;
     g_cv.notify_all();
 }

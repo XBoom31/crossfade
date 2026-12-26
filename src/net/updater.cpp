@@ -76,7 +76,7 @@ std::string stage_dir() { return p100_config_path("update-staging"); }
 #ifdef P100_WINDOWS
 std::filesystem::path installed_updater()
 {
-    wchar_t buf[MAX_PATH * 4];
+    wchar_t buf[32768];
     const DWORD n = GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
     if (n == 0 || n >= sizeof(buf) / sizeof(buf[0]))
         return {};

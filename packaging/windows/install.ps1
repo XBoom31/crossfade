@@ -9,6 +9,8 @@
 # It always pulls the newest published release, so re-running it upgrades an
 # existing install in place.
 
+param([switch]$Silent)
+
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -27,6 +29,13 @@ Write-Host "[1/4] Downloading crossfade ..."
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 try {
     Invoke-WebRequest -Uri "$Release/crossfade-windows.zip" -OutFile "$Tmp\app.zip"
+    $sumsPath = "$Tmp\SHA256SUMS"
+    Invoke-WebRequest -Uri "$Release/SHA256SUMS" -OutFile $sumsPath
+    $sumLine = Get-Content $sumsPath | Where-Object { $_ -match '(^|\s)\*?crossfade-windows\.zip\s*$' } | Select-Object -First 1
+    if (-not $sumLine) { throw "crossfade-windows.zip is missing from SHA256SUMS" }
+    $expected = ($sumLine -split '\s+')[0].ToLowerInvariant()
+    $actual = (Get-FileHash "$Tmp\app.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) { throw "SHA-256 mismatch for crossfade-windows.zip (expected $expected, got $actual)" }
 } catch {
     Write-Host "Download failed: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "Check your internet connection and try again."
@@ -172,8 +181,45 @@ $lnk2.WorkingDirectory = "$Root\bin"
 $lnk2.Description  = "Sign in to YouTube Music for crossfade"
 $lnk2.Save()
 
+# Keep an uninstaller next to the install and expose it in Apps & Features.
+if (-not (Test-Path "$Root\uninstall.ps1")) {
+    try {
+        Invoke-WebRequest -Uri "$Release/uninstall.ps1" -OutFile "$Root\uninstall.ps1"
+    } catch {
+        Write-Host "Uninstaller download skipped: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+if (Test-Path "$Root\uninstall.ps1") {
+    $lnk3 = $ws.CreateShortcut("$sm\Uninstall crossfade.lnk")
+    $lnk3.TargetPath = "powershell.exe"
+    $lnk3.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$Root\uninstall.ps1`""
+    $lnk3.WorkingDirectory = "$Root"
+    $lnk3.Description = "Uninstall crossfade"
+    $lnk3.Save()
+    New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" -Force | Out-Null
+    New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" `
+        -Name DisplayName -Value "crossfade" -PropertyType String -Force | Out-Null
+    if ($newVer) {
+        New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" `
+            -Name DisplayVersion -Value "$newVer" -PropertyType String -Force | Out-Null
+    }
+    New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" `
+        -Name Publisher -Value "crossfade" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" `
+        -Name InstallLocation -Value "$Root" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" `
+        -Name DisplayIcon -Value "$Root\bin\crossfade.ico" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" `
+        -Name UninstallString -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Root\uninstall.ps1`"" `
+        -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" `
+        -Name NoModify -Value 1 -PropertyType DWord -Force | Out-Null
+    New-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crossfade" `
+        -Name NoRepair -Value 1 -PropertyType DWord -Force | Out-Null
+}
+
 # ---- 5. Optional: hidden warm start at sign-in -----------------------------
-if ($Host.Name -eq "ConsoleHost") {
+if (-not $Silent -and $Host.Name -eq "ConsoleHost") {
     $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
     $warmValue = "`"$Root\bin\crossfade.exe`" --warm"
     $warmAnswer = Read-Host "Start crossfade hidden in the background when you sign in? [Y/n]"
@@ -195,11 +241,15 @@ Write-Host "  - Sign in: Start Menu -> crossfade-login, or Settings -> Sign in w
 Write-Host "    (Copy the request headers it asks for; it takes them from the clipboard.)"
 Write-Host ""
 if ($Host.Name -eq "ConsoleHost") {
-    $answer = Read-Host "Restart crossfade now? [Y/n]"
-    if ($answer -notmatch '^(n|no)$') {
+    if ($Silent) {
         Start-Process -FilePath "$Root\bin\crossfade.exe" -WorkingDirectory "$Root\bin"
-    }
-    else {
-        Read-Host "Press Enter to close" | Out-Null
+    } else {
+        $answer = Read-Host "Restart crossfade now? [Y/n]"
+        if ($answer -notmatch '^(n|no)$') {
+            Start-Process -FilePath "$Root\bin\crossfade.exe" -WorkingDirectory "$Root\bin"
+        }
+        else {
+            Read-Host "Press Enter to close" | Out-Null
+        }
     }
 }

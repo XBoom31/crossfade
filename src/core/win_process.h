@@ -16,6 +16,15 @@
 namespace winproc
 {
 
+// UTF-8 (the app's internal string encoding, also the manifest code page) to
+// UTF-16 for the native wide Win32 APIs.
+std::wstring utf8_to_wide(const std::string &text);
+
+// Quote one argv element using the CommandLineToArgvW / MSVC CRT rules
+// (including trailing backslashes before the closing quote).
+std::string quote_arg(const std::string &arg);
+std::string join_argv(const std::vector<std::string> &args);
+
 // Run a shell command hidden and wait for it. Returns the child exit code
 // (or -1 when it could not be started).
 int system_hidden(const std::string &command);

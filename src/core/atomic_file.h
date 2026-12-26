@@ -16,6 +16,8 @@
 #include <process.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -77,6 +79,57 @@ inline bool replace_bytes(const std::string &path, const void *data, size_t size
 inline bool replace_text(const std::string &path, const std::string &text)
 {
     return replace_bytes(path, text.data(), text.size());
+}
+
+// Owner-only variant for cookies/tokens. On POSIX the temp file is created
+// with 0600 before any bytes are written; on Windows the parent directory's
+// per-user ACL is the protection boundary.
+inline bool replace_private_bytes(const std::string &path, const void *data, size_t size)
+{
+    if (path.empty())
+        return false;
+#ifdef P100_WINDOWS
+    return replace_bytes(path, data, size);
+#else
+    static std::atomic<unsigned long long> seq{0};
+    const std::string temp = path + ".tmp." + std::to_string((long)::getpid()) + "." +
+                             std::to_string(seq.fetch_add(1) + 1);
+    const int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0)
+        return false;
+    FILE *f = ::fdopen(fd, "wb");
+    if (!f)
+    {
+        ::close(fd);
+        ::unlink(temp.c_str());
+        return false;
+    }
+    const bool wrote = size == 0 || std::fwrite(data, 1, size, f) == size;
+    if (!wrote || std::fflush(f) != 0)
+    {
+        std::fclose(f);
+        ::unlink(temp.c_str());
+        return false;
+    }
+    ::fsync(::fileno(f));
+    if (std::fclose(f) != 0)
+    {
+        ::unlink(temp.c_str());
+        return false;
+    }
+    if (::rename(temp.c_str(), path.c_str()) != 0)
+    {
+        ::unlink(temp.c_str());
+        return false;
+    }
+    ::chmod(path.c_str(), 0600);
+    return true;
+#endif
+}
+
+inline bool replace_private_text(const std::string &path, const std::string &text)
+{
+    return replace_private_bytes(path, text.data(), text.size());
 }
 
 inline bool replace_bytes(const std::string &path,

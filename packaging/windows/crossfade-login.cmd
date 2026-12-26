@@ -14,11 +14,11 @@ rem Writes %APPDATA%\crossfade\browser.json and verifies the login.
 set PY=%LOCALAPPDATA%\crossfade\share\crossfade\venv\Scripts\python.exe
 set SCRIPT=%LOCALAPPDATA%\crossfade\share\crossfade\make_browser_json.py
 
-%PY% %SCRIPT% clipboard
+"%PY%" "%SCRIPT%" clipboard
 if errorlevel 4 (
   echo.
   echo Falling back to manual paste:
-  %PY% %SCRIPT%
+  "%PY%" "%SCRIPT%"
 )
 echo.
 pause

@@ -19,6 +19,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "win_process.h"
 #else
 #include <fcntl.h>
 #include <poll.h>
@@ -390,7 +391,7 @@ bool file_runnable(const std::string &path)
 std::string find_in_path(const char *name)
 {
 #ifdef P100_WINDOWS
-    char buf[MAX_PATH * 4] = {};
+    char buf[32768] = {};
     const DWORD n = SearchPathA(nullptr, name, ".exe", (DWORD)sizeof(buf), buf, nullptr);
     if (n > 0 && n < sizeof(buf))
         return std::string(buf, n);
@@ -617,10 +618,10 @@ bool start(const std::string &origin_ip, int port, const std::string &binary_pat
         return fail("Could not create the cloudflared pipe.");
     SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
 
-    HANDLE nul = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+    HANDLE nul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
                              OPEN_EXISTING, 0, nullptr);
 
-    STARTUPINFOA si{};
+    STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
@@ -630,7 +631,7 @@ bool start(const std::string &origin_ip, int port, const std::string &binary_pat
 
     // A kill-on-close job object is the Windows equivalent of the POSIX
     // parent-death signal: a crash must not leave a public tunnel running.
-    HANDLE job = CreateJobObjectA(nullptr, nullptr);
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
     if (job)
     {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
@@ -643,9 +644,10 @@ bool start(const std::string &origin_ip, int port, const std::string &binary_pat
         }
     }
 
-    std::string cmd = "\"" + binary_path + "\" tunnel --url " + origin + " --no-autoupdate";
+    std::wstring cmd = winproc::utf8_to_wide(
+        winproc::quote_arg(binary_path) + " tunnel --url " + origin + " --no-autoupdate");
     PROCESS_INFORMATION pi{};
-    const BOOL ok = CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE,
+    const BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
                                    CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP |
                                        CREATE_SUSPENDED,
                                    nullptr, nullptr, &si, &pi);

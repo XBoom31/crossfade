@@ -230,6 +230,9 @@ struct Settings
     //   1 = Next/Previous + track clicks
     //   2 = all manual track changes (also queue rows)
     int skip_crossfade_scope = 0;
+    // Dynamic loudness smoothing (single-pass ffmpeg loudnorm). The legacy
+    // key/field name is kept for settings.json compatibility; it is not
+    // ReplayGain, album gain, or a measured per-track loudness cache.
     bool volume_normalization = false;
     // Trim silent intros through the same lavfi chain (leading silence only:
     // tail trimming needs stream buffering and would delay gapless playback).
