@@ -131,7 +131,7 @@ int main()
     {
         double g = 0.0;
         bool monotonic = true;
-        for (int i = 0; i < 20; ++i)
+        for (int i = 0; i < 100; ++i)
         {
             const double prev = g;
             g = loudness::smooth_gain_step(g, -7.0, 0.02);
@@ -139,11 +139,11 @@ int main()
                 monotonic = false;
         }
         check(monotonic, "gain ramp monotonic without overshoot");
-        check(g < -6.0 && g > -7.0, "gain ramp settles towards target");
+        check(g < -6.0 && g > -7.0, "gain ramp settles towards target in 2 s");
         check(loudness::smooth_gain_step(3.0, 0.0, 0.0) == 3.0,
               "zero-dt gain step unchanged");
         double d = -4.0;
-        for (int i = 0; i < 40; ++i)
+        for (int i = 0; i < 200; ++i)
             d = loudness::smooth_gain_step(d, 0.0, 0.02);
         check(std::fabs(d) < 0.05, "gain ramp-down reaches unity");
     }

@@ -2473,7 +2473,7 @@ bool apply_audio_chain_now(bool scaletempo, bool log_chain)
                 return deck_ok;
             }
             st.last_step = now;
-            // ~95% settled in 300 ms (exponential, perceptually smooth).
+            // ~95% settled in 2 s (slow exponential, perceptually smooth).
             double next = loudness::smooth_gain_step(st.current_db, st.target_db, dt);
             if (std::fabs(next - st.current_db) >= 0.01)
             {
