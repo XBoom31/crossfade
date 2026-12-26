@@ -433,7 +433,7 @@ int circle_segs(float radius)
 // interpolated per-pixel by the GPU rather than stacked as visible
 // concentric rings: a shader-style gradient with a smooth (1 - t)^2 profile.
 void soft_glow(ImDrawList *dl, ImVec2 centre, float radius, ImVec4 col,
-               float peak, int rings = 8, int segs = 96)
+               float peak, int rings = 6, int segs = 72)
 {
     if (radius <= 0.5f || peak <= 0.0005f)
         return;
