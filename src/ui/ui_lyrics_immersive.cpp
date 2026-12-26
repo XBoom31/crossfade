@@ -3,6 +3,7 @@
 #include "ui_backdrop.h"
 #include "ui_components.h"
 #include "ui_icons.h"
+#include "ui_immersive_glow.h"
 #include "ui_kbd.h"
 #include "ui_layout.h"
 #include "ui_seek.h"
@@ -3482,6 +3483,14 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
         const AudioReactive &au = ui_audio_levels();
         const float energy = clampf(au.rms, 0.0f, 1.0f);
         const bool reactive = au.active && energy > 0.008f && motion;
+        static const bool glow_layer_env = []() {
+            const char *v = std::getenv("P100_IMM_GLOW_LAYER");
+            return !(v && v[0] == '0' && v[1] == '\0');
+        }();
+        const bool glow_layer = glow_layer_env && immersive_glow::available();
+        static ImmersiveGlowBatch s_glow_batch_a, s_glow_batch_b;
+        s_glow_batch_a.count = 0;
+        s_glow_batch_b.count = 0;
 
         // The real backdrop shader is painted below ImGui, so a transparent
         // takeover would show the app's panels underneath. Sample that same
@@ -3676,7 +3685,11 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                 col = mix4(col, accent, 0.18f);
                 const float peak = peaks[i] * (1.0f - 0.35f * day) *
                                    (0.85f + 0.30f * energy) * view_a;
-                soft_glow(dl, spots[i], std::min(w, h) * radii[i], col, peak);
+                if (glow_layer)
+                    immersive_glow::add(s_glow_batch_a, spots[i], std::min(w, h) * radii[i],
+                                        col, peak);
+                else
+                    soft_glow(dl, spots[i], std::min(w, h) * radii[i], col, peak);
             }
         }
 
@@ -3728,8 +3741,13 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             const float base_peak = i == 0 ? 0.15f : (i == 1 ? 0.11f : 0.085f);
             const float peak = base_peak * (0.75f + 0.75f * energy + 0.50f * au.beat) *
                                (0.70f + 0.30f * (1.0f - day));
-            soft_glow(dl, gc, r, bloom_col[i], peak * view_a);
+            if (glow_layer)
+                immersive_glow::add(s_glow_batch_a, gc, r, bloom_col[i], peak * view_a);
+            else
+                soft_glow(dl, gc, r, bloom_col[i], peak * view_a);
         }
+        if (glow_layer)
+            dl->AddCallback(&immersive_glow::draw_callback, &s_glow_batch_a);
 
         // Cinematic edge vignette: gently frames the stage so the sharp artwork
         // and focal lyric line stay grounded against bright or busy covers.
@@ -3762,16 +3780,28 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             g_imm.pulse = 0.0f;
 
         const float glow_r = std::min(w, h) * 0.48f;
-        soft_glow(dl, focal, glow_r,
-                  accent, (0.036f + g_imm.pulse * 0.050f + 0.024f * au.bass +
-                           0.028f * au.beat) * view_a);
-        soft_glow(dl, focal, glow_r * 0.68f,
-                  accent, (0.026f + g_imm.pulse * 0.035f + 0.018f * au.mid +
-                           0.022f * au.beat) * view_a);
-        soft_glow(dl, focal, glow_r * 0.36f,
-                  mix4(accent, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.20f),
-                  (0.018f + g_imm.pulse * 0.025f + 0.014f * au.instrument) *
-                      view_a);
+        const ImVec4 focal_hi = mix4(accent, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.20f);
+        const float focal_p0 =
+            (0.036f + g_imm.pulse * 0.050f + 0.024f * au.bass + 0.028f * au.beat) *
+            view_a;
+        const float focal_p1 =
+            (0.026f + g_imm.pulse * 0.035f + 0.018f * au.mid + 0.022f * au.beat) *
+            view_a;
+        const float focal_p2 =
+            (0.018f + g_imm.pulse * 0.025f + 0.014f * au.instrument) * view_a;
+        if (glow_layer)
+        {
+            immersive_glow::add(s_glow_batch_b, focal, glow_r, accent, focal_p0);
+            immersive_glow::add(s_glow_batch_b, focal, glow_r * 0.68f, accent, focal_p1);
+            immersive_glow::add(s_glow_batch_b, focal, glow_r * 0.36f, focal_hi, focal_p2);
+            dl->AddCallback(&immersive_glow::draw_callback, &s_glow_batch_b);
+        }
+        else
+        {
+            soft_glow(dl, focal, glow_r, accent, focal_p0);
+            soft_glow(dl, focal, glow_r * 0.68f, accent, focal_p1);
+            soft_glow(dl, focal, glow_r * 0.36f, focal_hi, focal_p2);
+        }
 
         // ---- Covers ----
         // Split layouts keep the sharp cover on the left optical margin; Zen
