@@ -741,6 +741,11 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
             {
                 if (past_word)
                 {
+                    // Match the active word's two-pass draw (dim base + lit
+                    // overlay) so a word keeps the exact same colour and weight
+                    // once sung instead of darkening as the highlight moves on.
+                    dl->AddText(font, font_size, ImVec2(x, draw_y), dim_u32,
+                                w.text.c_str());
                     dl->AddText(font, font_size, ImVec2(x, draw_y), lit_u32,
                                 w.text.c_str());
                 }
@@ -871,7 +876,10 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
 
             if (complete)
             {
-                // Completed active word: crisp full-alpha text, no gradient.
+                // Completed active word: same dim base + lit overlay as the
+                // in-progress sweep and the settled past-word draw.
+                dl->AddText(font, font_size, ImVec2(x, draw_y), dim_u32,
+                            w.text.c_str());
                 dl->AddText(font, font_size, ImVec2(x, draw_y), lit_u32,
                             w.text.c_str());
             }
@@ -890,18 +898,6 @@ bool draw_sidebar_word_line(const std::vector<LyricWord> &words,
                     else
                     {
                         const int v0 = dl->VtxBuffer.Size;
-                        if (lit_col.w > 0.1f)
-                        {
-                            const ImU32 halo = ImGui::ColorConvertFloat4ToU32(
-                                ImVec4(lit_col.x, lit_col.y, lit_col.z,
-                                       lit_col.w * 0.14f));
-                            dl->AddText(font, font_size,
-                                        ImVec2(x, draw_y - 0.8f), halo,
-                                        w.text.c_str());
-                            dl->AddText(font, font_size,
-                                        ImVec2(x, draw_y + 0.8f), halo,
-                                        w.text.c_str());
-                        }
                         dl->AddText(font, font_size, ImVec2(x, draw_y),
                                     lit_u32, w.text.c_str());
                         const int v1 = dl->VtxBuffer.Size;
