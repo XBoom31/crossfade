@@ -70,13 +70,23 @@ void ensure_cache_dir()
 // -----------------------------------------------------------------------
 // Texture cache and pending queue
 // -----------------------------------------------------------------------
-static std::unordered_map<std::string, TextureInfo> texture_cache;
+struct TextureCacheEntry
+{
+    TextureInfo info;
+    uint64_t last_used = 0;
+    size_t bytes = 0;
+};
+static std::unordered_map<std::string, TextureCacheEntry> texture_cache;
 static std::unordered_map<std::string, TextureColor> color_cache; // guarded by cache_mutex
 static std::unordered_map<std::string, std::array<TextureColor, 3>> palette_cache;
+static size_t texture_cache_bytes = 0;
+static uint64_t texture_cache_frame = 0;
+static std::atomic<int> g_texture_cache_budget_mb{64};
 static std::mutex cache_mutex;
 
 struct PendingTexture
 {
+    std::string key;
     std::string url;
     std::vector<unsigned char> pixels;
     int width, height;
@@ -361,9 +371,10 @@ static void compute_cover_colors(const unsigned char *pixels, int width, int hei
 // visible benefit, so shrink the longest side before it reaches the texture
 // cache. A simple box filter keeps the result crisp.
 static void downscale_rgba(const unsigned char *src, int sw, int sh,
-                           std::vector<unsigned char> &out, int &ow, int &oh)
+                           std::vector<unsigned char> &out, int &ow, int &oh,
+                           int max_dim)
 {
-    const int kMaxDim = tunable_int("thumbs.max_dim");
+    const int kMaxDim = std::max(32, max_dim);
     if (sw <= kMaxDim && sh <= kMaxDim)
     {
         out.assign(src, src + (size_t)sw * (size_t)sh * 4);
@@ -412,7 +423,8 @@ static void downscale_rgba(const unsigned char *src, int sw, int sh,
 // -----------------------------------------------------------------------
 // Background loader thread function
 // -----------------------------------------------------------------------
-static void load_texture_async(const std::string &url)
+static void load_texture_async(const std::string &cache_key,
+                               const std::string &url, int max_dim)
 {
     if (url.empty())
         return;
@@ -427,7 +439,7 @@ static void load_texture_async(const std::string &url)
         if (!download_thumbnail(url, image_data))
         {
             std::lock_guard<std::mutex> lock(loading_mutex);
-            loading_flags.erase(url);
+            loading_flags.erase(cache_key);
             mark_failed(url); // don't retry every frame -- back off instead
             return;
         }
@@ -443,7 +455,7 @@ static void load_texture_async(const std::string &url)
     if (!pixels)
     {
         std::lock_guard<std::mutex> lock(loading_mutex);
-        loading_flags.erase(url);
+        loading_flags.erase(cache_key);
         mark_failed(url); // corrupt/undecodeable data -- also back off
         return;
     }
@@ -456,8 +468,10 @@ static void load_texture_async(const std::string &url)
 
     // Shrink before upload, then push the result to the GL queue.
     PendingTexture pending;
+    pending.key = cache_key;
     pending.url = url;
-    downscale_rgba(pixels, width, height, pending.pixels, pending.width, pending.height);
+    downscale_rgba(pixels, width, height, pending.pixels, pending.width, pending.height,
+                   max_dim);
     stbi_image_free(pixels);
 
     clear_failed(url); // in case an earlier attempt had failed
@@ -469,7 +483,8 @@ static void load_texture_async(const std::string &url)
 }
 
 // Decode+upload result shared by the sync disk path and the worker queue.
-static TextureInfo store_texture(const std::string &url, std::vector<unsigned char> &pixels,
+static TextureInfo store_texture(const std::string &cache_key,
+                                 std::vector<unsigned char> &pixels,
                                  int width, int height)
 {
     GLuint tex_id = 0;
@@ -486,7 +501,23 @@ static TextureInfo store_texture(const std::string &url, std::vector<unsigned ch
     info.width = width;
     info.height = height;
     std::lock_guard<std::mutex> lock(cache_mutex);
-    texture_cache[url] = info;
+    const size_t bytes = (size_t)std::max(0, width) * (size_t)std::max(0, height) * 4u;
+    auto old = texture_cache.find(cache_key);
+    if (old != texture_cache.end())
+    {
+        if (old->second.info.id)
+            glDeleteTextures(1, &old->second.info.id);
+        texture_cache_bytes =
+            texture_cache_bytes >= old->second.bytes ? texture_cache_bytes - old->second.bytes : 0;
+        old->second.info = info;
+        old->second.last_used = texture_cache_frame;
+        old->second.bytes = bytes;
+    }
+    else
+    {
+        texture_cache[cache_key] = TextureCacheEntry{info, texture_cache_frame, bytes};
+    }
+    texture_cache_bytes += bytes;
     return info;
 }
 
@@ -500,7 +531,10 @@ TextureInfo texture_local_file(const std::string &path)
         std::lock_guard<std::mutex> lock(cache_mutex);
         auto it = texture_cache.find(path);
         if (it != texture_cache.end())
-            return it->second;
+        {
+            it->second.last_used = texture_cache_frame;
+            return it->second.info;
+        }
     }
     // Remember misses so a missing asset does not hit the disk every frame.
     static std::unordered_set<std::string> missing_files;
@@ -527,8 +561,14 @@ TextureInfo texture_local_file(const std::string &path)
 // straight from the UI thread) made fast scrolling a fork/exec storm; a
 // small shared pool with a bounded queue smooths that out.
 // -----------------------------------------------------------------------
+struct TextureJob
+{
+    std::string key;
+    std::string url;
+    int max_dim = 256;
+};
 static std::vector<std::thread> g_pool;
-static std::deque<std::string> g_jobs;
+static std::deque<TextureJob> g_jobs;
 static std::mutex g_jobs_mutex;
 static std::condition_variable g_jobs_cv;
 static bool g_pool_shutdown = false;
@@ -538,22 +578,23 @@ static void pool_worker()
 {
     for (;;)
     {
-        std::string url;
+        TextureJob job;
         {
             std::unique_lock<std::mutex> lock(g_jobs_mutex);
             g_jobs_cv.wait(lock, [] { return g_pool_shutdown || !g_jobs.empty(); });
             if (g_pool_shutdown && g_jobs.empty())
                 return;
-            url = std::move(g_jobs.front());
+            job = std::move(g_jobs.front());
             g_jobs.pop_front();
         }
-        load_texture_async(url);
+        load_texture_async(job.key, job.url, job.max_dim);
     }
 }
 
 // Returns false when the queue is full (caller must clear the loading flag
 // so the URL is retried on a later frame instead of stuck "loading").
-static bool enqueue_texture_load(const std::string &url)
+static bool enqueue_texture_load(const std::string &key, const std::string &url,
+                                 int max_dim)
 {
     static std::once_flag once;
     std::call_once(once, [] {
@@ -564,7 +605,7 @@ static bool enqueue_texture_load(const std::string &url)
         std::lock_guard<std::mutex> lock(g_jobs_mutex);
         if (g_jobs.size() >= (size_t)tunable_int("thumbs.queue"))
             return false;
-        g_jobs.push_back(url);
+        g_jobs.push_back(TextureJob{key, url, max_dim});
     }
     g_jobs_cv.notify_one();
     return true;
@@ -616,24 +657,56 @@ std::string texture_highres_url(const std::string &url, const std::string &video
     return url;
 }
 
-TextureInfo texture_info(const std::string &url)
+static int normal_thumb_dim()
+{
+    return std::max(64, std::min(2048, tunable_int("thumbs.max_dim")));
+}
+
+static int hires_thumb_dim()
+{
+    return std::max(1024, normal_thumb_dim());
+}
+
+static std::string texture_variant_key(const std::string &url, int max_dim)
+{
+    if (max_dim == normal_thumb_dim())
+        return url;
+    return std::to_string(max_dim) + "|" + url;
+}
+
+static std::string texture_key_url(const std::string &key)
+{
+    const size_t bar = key.find('|');
+    if (bar == std::string::npos || bar == 0)
+        return key;
+    for (size_t i = 0; i < bar; ++i)
+        if (key[i] < '0' || key[i] > '9')
+            return key;
+    return key.substr(bar + 1);
+}
+
+static TextureInfo texture_info_impl(const std::string &url, int max_dim)
 {
     TextureInfo info;
     if (url.empty())
         return info;
+    const std::string key = texture_variant_key(url, max_dim);
 
     // 1. In-memory cache
     {
         std::lock_guard<std::mutex> lock(cache_mutex);
-        auto it = texture_cache.find(url);
+        auto it = texture_cache.find(key);
         if (it != texture_cache.end())
-            return it->second;
+        {
+            it->second.last_used = texture_cache_frame;
+            return it->second.info;
+        }
     }
 
     // 2. Check if already loading
     {
         std::lock_guard<std::mutex> lock(loading_mutex);
-        auto it = loading_flags.find(url);
+        auto it = loading_flags.find(key);
         if (it != loading_flags.end() && it->second.load())
             return info; // still loading
     }
@@ -643,11 +716,13 @@ TextureInfo texture_info(const std::string &url)
     if (is_in_failure_backoff(url))
         return info;
 
-    // 3.5. Fast path: the thumbnail is already on disk. Decode + upload
-    // right here instead of round-tripping through the worker pool --
-    // callers are on the UI thread and a local file decodes in a few ms,
-    // so cached art is on screen on the very first frame instead of
-    // flashing the placeholder while the async loader catches up.
+    // 3.5. Fast path: the thumbnail is already on disk. For list-sized art,
+    // decode + upload right here instead of round-tripping through the worker
+    // pool -- a small local file decodes in a few ms, so cached art is on
+    // screen on the very first frame instead of flashing the placeholder.
+    // Large covers decode off the UI thread so a 1024 px JPEG never adds a
+    // visible frame stall.
+    if (max_dim <= normal_thumb_dim())
     {
         const std::string fname = cache_filename(url);
         std::vector<uint8_t> data;
@@ -664,9 +739,9 @@ TextureInfo texture_info(const std::string &url)
                 TextureColor palette[3];
                 compute_cover_colors(pixels, w, h, dominant, palette);
                 store_cover_colors(url, dominant, palette);
-                downscale_rgba(pixels, w, h, rgba, dw, dh);
+                downscale_rgba(pixels, w, h, rgba, dw, dh, max_dim);
                 stbi_image_free(pixels);
-                TextureInfo info = store_texture(url, rgba, dw, dh);
+                TextureInfo info = store_texture(key, rgba, dw, dh);
                 {
                     std::lock_guard<std::mutex> lock(failed_mutex);
                     failed_urls.erase(url);
@@ -681,15 +756,25 @@ TextureInfo texture_info(const std::string &url)
     bool queued;
     {
         std::lock_guard<std::mutex> lock(loading_mutex);
-        auto &flag = loading_flags[url];
-        queued = enqueue_texture_load(url);
+        auto &flag = loading_flags[key];
+        queued = enqueue_texture_load(key, url, max_dim);
         if (queued)
             flag = true;
         else
-            loading_flags.erase(url); // retry on a later frame
+            loading_flags.erase(key); // retry on a later frame
     }
 
     return info;
+}
+
+TextureInfo texture_info(const std::string &url)
+{
+    return texture_info_impl(url, normal_thumb_dim());
+}
+
+TextureInfo texture_info_hires(const std::string &url)
+{
+    return texture_info_impl(url, hires_thumb_dim());
 }
 
 TextureColor texture_dominant_color(const std::string &url)
@@ -766,12 +851,12 @@ void process_texture_queue()
         }
 
         // Upload to GPU and publish in the cache (shared with the sync path).
-        store_texture(pending.url, pending.pixels, pending.width, pending.height);
+        store_texture(pending.key, pending.pixels, pending.width, pending.height);
 
         // Clear loading flag
         {
             std::lock_guard<std::mutex> lock(loading_mutex);
-            loading_flags.erase(pending.url);
+            loading_flags.erase(pending.key);
         }
     }
 }
@@ -800,10 +885,130 @@ void clear_texture_cache()
 
     std::lock_guard<std::mutex> lock(cache_mutex);
     for (auto &kv : texture_cache)
-        glDeleteTextures(1, &kv.second.id);
+        glDeleteTextures(1, &kv.second.info.id);
     texture_cache.clear();
+    texture_cache_bytes = 0;
     color_cache.clear();
     palette_cache.clear();
+}
+
+TextureCacheStats texture_cache_stats()
+{
+    TextureCacheStats s;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        s.textures = texture_cache.size();
+        s.bytes = texture_cache_bytes;
+        s.colors = color_cache.size();
+        s.palettes = palette_cache.size();
+    }
+    {
+        std::lock_guard<std::mutex> lock(loading_mutex);
+        s.loading = loading_flags.size();
+    }
+    {
+        std::lock_guard<std::mutex> lock(failed_mutex);
+        s.failed = failed_urls.size();
+    }
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex);
+        s.queued = pending_queue.size();
+    }
+    s.budget_mb = g_texture_cache_budget_mb.load(std::memory_order_relaxed);
+    return s;
+}
+
+void texture_cache_set_budget_mb(int mb)
+{
+    g_texture_cache_budget_mb.store(std::max(8, std::min(2048, mb)),
+                                  std::memory_order_relaxed);
+}
+
+int texture_cache_budget_mb()
+{
+    return g_texture_cache_budget_mb.load(std::memory_order_relaxed);
+}
+
+void texture_cache_begin_frame()
+{
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    ++texture_cache_frame;
+}
+
+void texture_cache_end_frame()
+{
+    const int budget_mb = g_texture_cache_budget_mb.load(std::memory_order_relaxed);
+    if (budget_mb <= 0)
+        return;
+    const size_t budget = (size_t)budget_mb * 1024u * 1024u;
+    struct Candidate
+    {
+        std::string key;
+        uint64_t last_used = 0;
+        size_t bytes = 0;
+        GLuint id = 0;
+        bool current = false;
+    };
+    std::vector<Candidate> candidates;
+    std::vector<GLuint> doomed;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (texture_cache_bytes <= budget)
+            return;
+        candidates.reserve(texture_cache.size());
+        for (const auto &kv : texture_cache)
+            candidates.push_back({kv.first, kv.second.last_used, kv.second.bytes,
+                                  kv.second.info.id, kv.second.last_used == texture_cache_frame});
+        std::sort(candidates.begin(), candidates.end(),
+                  [](const Candidate &a, const Candidate &b) {
+                      if (a.last_used != b.last_used)
+                          return a.last_used < b.last_used;
+                      return a.key < b.key;
+                  });
+        auto evict = [&](const Candidate &c) {
+            auto it = texture_cache.find(c.key);
+            if (it == texture_cache.end())
+                return;
+            if (it->second.info.id)
+                doomed.push_back(it->second.info.id);
+            texture_cache_bytes = texture_cache_bytes >= it->second.bytes
+                                      ? texture_cache_bytes - it->second.bytes
+                                      : 0;
+            texture_cache.erase(it);
+            const std::string base = texture_key_url(c.key);
+            bool still_cached = false;
+            for (const auto &kv : texture_cache)
+                if (texture_key_url(kv.first) == base)
+                {
+                    still_cached = true;
+                    break;
+                }
+            if (!still_cached)
+            {
+                color_cache.erase(base);
+                palette_cache.erase(base);
+            }
+        };
+        // Prefer textures not referenced by the frame just submitted. If the
+        // visible set itself exceeds the budget, allow trimming current ones
+        // too so the configured cap is honored.
+        for (const Candidate &c : candidates)
+        {
+            if (texture_cache_bytes <= budget)
+                break;
+            if (!c.current)
+                evict(c);
+        }
+        for (const Candidate &c : candidates)
+        {
+            if (texture_cache_bytes <= budget)
+                break;
+            if (c.current)
+                evict(c);
+        }
+    }
+    if (!doomed.empty())
+        glDeleteTextures((GLsizei)doomed.size(), doomed.data());
 }
 
 bool thumbnail_is_cached(const std::string &url)
@@ -918,15 +1123,20 @@ std::string get_cached_thumbnail_path(const std::string &url)
     }
     return "";
 }
-TextureInfo texture_cover_info(const std::string &url, const std::string &video_id)
+static TextureInfo texture_cover_info_impl(const std::string &url,
+                                           const std::string &video_id,
+                                           bool hires)
 {
     if (url.empty() && video_id.size() != 11)
         return TextureInfo{};
+    auto get = [hires](const std::string &u) {
+        return hires ? texture_info_hires(u) : texture_info(u);
+    };
 
     const std::string hi = texture_highres_url(url, video_id);
     if (!hi.empty() && hi != url)
     {
-        TextureInfo up = texture_info(hi);
+        TextureInfo up = get(hi);
         if (up.id != 0)
             return up;
 
@@ -939,10 +1149,20 @@ TextureInfo texture_cover_info(const std::string &url, const std::string &video_
         {
             std::string sd = hi;
             sd.replace(at, maxres.size(), "sddefault.jpg");
-            TextureInfo mid = texture_info(sd);
+            TextureInfo mid = get(sd);
             if (mid.id != 0)
                 return mid;
         }
     }
-    return texture_info(url);
+    return get(url);
+}
+
+TextureInfo texture_cover_info(const std::string &url, const std::string &video_id)
+{
+    return texture_cover_info_impl(url, video_id, false);
+}
+
+TextureInfo texture_cover_info_hires(const std::string &url, const std::string &video_id)
+{
+    return texture_cover_info_impl(url, video_id, true);
 }

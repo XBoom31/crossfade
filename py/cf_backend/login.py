@@ -374,6 +374,27 @@ def install_from_headers(raw_headers, dest=None):
     return True, msg
 
 
+def verify_cookie_map(cookies, ua=None):
+    """Verify a cookie map against YouTube Music without touching browser.json."""
+    cookies = filter_cookies(cookies)
+    if not has_secure_cookie(cookies):
+        return False, ("The browser session is missing the __Secure-3PAPISID "
+                       "cookie. Make sure you are signed in to music.youtube.com.")
+    headers = build_browser_headers(cookies, ua=ua)
+    try:
+        tmp = _write_private_json(
+            os.path.join(_ensure_config_dir(), "browser.json"), headers)
+    except Exception as e:
+        return False, f"Could not write the session file: {e}"
+    try:
+        return verify_auth_file(tmp)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
 def install_from_cookies(cookies, dest=None, ua=None):
     """Build browser.json from a cookie map, verify, then replace atomically."""
     dest = dest or auth_path()

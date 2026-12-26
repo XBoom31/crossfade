@@ -1087,54 +1087,121 @@ bool search_root(const std::string &query, const std::string &params,
     return true;
 }
 
+bool is_duration_text(const std::string &s)
+{
+    bool digit = false;
+    bool colon = false;
+    for (char c : s)
+    {
+        if (c >= '0' && c <= '9')
+            digit = true;
+        else if (c == ':')
+            colon = true;
+        else if (c != ' ')
+            return false;
+    }
+    return digit && colon;
+}
+
 bool search(const std::string &query, int limit, std::string &json,
             std::string &error)
 {
-    jsonv::Value root;
-    ResolveTrace trace;
-    if (!search_root(query, "EgWKAQIIAWoMEA4QChADEAQQCRAF", root, trace, error))
-        return false;
-    std::vector<const jsonv::Value *> rows;
-    collect_rows(root, rows, 0);
-
+    const int per_filter = limit > 0 ? std::min(limit, 50) : 20;
     std::string out = "[";
     int found = 0;
     std::vector<std::string> seen;
-    const int cap = limit > 0 ? std::min(limit, 50) : 20;
-    for (const jsonv::Value *row : rows)
-    {
-        if (found >= cap)
-            break;
-        const std::string id = trim_str(row->get("playlistItemData").str("videoId"));
-        if (id.size() != 11 || std::find(seen.begin(), seen.end(), id) != seen.end())
-            continue;
-        const std::string title = row_title(*row);
-        if (title.empty())
-            continue;
-        const std::vector<std::string> sub = row_subtitle(*row);
-        const std::string artist = sub.empty() ? std::string() : sub[0];
-        const std::string album = sub.size() > 1 ? sub[1] : std::string();
-        const int duration = sub.size() > 2 ? parse_duration(sub[2]) : 0;
-        std::string thumb = row_thumb(*row);
-        if (thumb.empty())
-            thumb = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
-        seen.push_back(id);
-        if (found++)
-            out += ",";
-        out += "{\"id\":\"" + json_escape(id) + "\",\"title\":\"" + json_escape(title);
-        out += "\",\"artist\":\"" + json_escape(artist) + "\",\"artist_id\":\"\"";
-        out += ",\"album\":\"" + json_escape(album) + "\",\"album_id\":\"\"";
-        out += ",\"track_number\":0,\"thumbnail_url\":\"" + json_escape(thumb) + "\"";
-        out += ",\"duration_sec\":" + std::to_string(duration);
-        out += ",\"url\":\"https://www.youtube.com/watch?v=" + id + "\"}";
-    }
+    std::string first_error;
+
+    auto add_filter_results = [&](const char *params) {
+        jsonv::Value root;
+        ResolveTrace trace;
+        std::string err;
+        if (!search_root(query, params, root, trace, err))
+        {
+            if (first_error.empty())
+                first_error = err;
+            return;
+        }
+        std::vector<const jsonv::Value *> rows;
+        collect_rows(root, rows, 0);
+        int section_found = 0;
+        for (const jsonv::Value *row : rows)
+        {
+            if (section_found >= per_filter)
+                break;
+            std::string id =
+                trim_str(row->get("playlistItemData").str("videoId"));
+            if (id.size() != 11)
+                id = trim_str((*row)["navigationEndpoint"]["watchEndpoint"]
+                                  .str("videoId"));
+            if (id.size() != 11 ||
+                std::find(seen.begin(), seen.end(), id) != seen.end())
+                continue;
+            const std::string title = row_title(*row);
+            if (title.empty())
+                continue;
+            const std::vector<std::string> sub = row_subtitle(*row);
+            std::string artist;
+            std::string album;
+            int duration = 0;
+            for (const std::string &part : sub)
+            {
+                if (is_duration_text(part))
+                {
+                    if (duration == 0)
+                        duration = parse_duration(part);
+                    continue;
+                }
+                const std::string low = trim_str(part);
+                if (low.empty())
+                    continue;
+                std::string lower = low;
+                for (char &c : lower)
+                    if (c >= 'A' && c <= 'Z')
+                        c = (char)(c - 'A' + 'a');
+                if (lower.find("view") != std::string::npos ||
+                    lower.find("play") != std::string::npos ||
+                    lower.find("like") != std::string::npos ||
+                    lower.find("subscriber") != std::string::npos)
+                    continue;
+                if (artist.empty())
+                    artist = low;
+                else if (album.empty())
+                    album = low;
+            }
+            std::string thumb = row_thumb(*row);
+            if (thumb.empty())
+                thumb = "https://i.ytimg.com/vi/" + id + "/hqdefault.jpg";
+            seen.push_back(id);
+            ++section_found;
+            if (found++)
+                out += ",";
+            out += "{\"id\":\"" + json_escape(id) + "\",\"title\":\"" +
+                   json_escape(title);
+            out += "\",\"artist\":\"" + json_escape(artist) +
+                   "\",\"artist_id\":\"\"";
+            out += ",\"album\":\"" + json_escape(album) +
+                   "\",\"album_id\":\"\"";
+            out += ",\"track_number\":0,\"thumbnail_url\":\"" +
+                   json_escape(thumb) + "\"";
+            out += ",\"duration_sec\":" + std::to_string(duration);
+            out += ",\"url\":\"https://www.youtube.com/watch?v=" + id + "\"}";
+        }
+        trace.status = "SEARCH";
+        trace.formats = section_found;
+        record(trace);
+    };
+
+    // Match the Python backend's search_tracks(): merge catalogue songs with
+    // YouTube videos. The songs-only filter drops UGC/type beats/instrumentals
+    // that only exist as regular YouTube videos.
+    add_filter_results("EgWKAQIIAWoMEA4QChADEAQQCRAF"); // songs
+    add_filter_results("EgWKAQIQAWoMEA4QChADEAQQCRAF"); // videos
+
     out += "]";
-    trace.status = "SEARCH";
-    trace.formats = found;
-    record(trace);
     if (found == 0)
     {
-        error = "No results";
+        error = first_error.empty() ? "No results" : first_error;
         return false;
     }
     json = out;
@@ -1236,16 +1303,17 @@ bool search_artists(const std::string &query, int limit, std::string &json,
     return true;
 }
 
-bool watch_next(const std::string &video_id, std::string &json, std::string &error)
+static bool next_post(const std::string &video_id, const std::string &continuation,
+                      std::string &json, std::string &error)
 {
-    if (video_id.size() != 11)
-    {
-        error = "Invalid video id";
-        return false;
-    }
     if (!http_available())
     {
         error = "native backend needs TLS (OpenSSL)";
+        return false;
+    }
+    if (video_id.empty() && continuation.empty())
+    {
+        error = "Invalid video id";
         return false;
     }
     ResolveTrace trace;
@@ -1266,19 +1334,27 @@ bool watch_next(const std::string &video_id, std::string &json, std::string &err
         cookies = g_session.cookies;
         visitor = g_session.visitor;
     }
+    const std::string referer =
+        video_id.empty() ? "https://www.youtube.com/"
+                         : "https://www.youtube.com/watch?v=" + video_id;
     std::vector<HttpHeader> headers = {
         {"User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"},
         {"X-YouTube-Client-Name", "1"},
         {"X-YouTube-Client-Version", "2.20241111.01.00"},
         {"X-Goog-Visitor-Id", visitor},
         {"Origin", "https://www.youtube.com"},
-        {"Referer", "https://www.youtube.com/watch?v=" + video_id},
+        {"Referer", referer},
         {"Accept-Language", "en"},
     };
-    const std::string body =
+    std::string body =
         "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"2.20241111.01.00\","
         "\"hl\":\"en\",\"gl\":\"US\",\"visitorData\":\"" +
-        visitor + "\"}},\"videoId\":\"" + video_id + "\"}";
+        json_escape(visitor) + "\"}}";
+    if (!continuation.empty())
+        body += ",\"continuation\":\"" + json_escape(continuation) + "\"";
+    else
+        body += ",\"videoId\":\"" + json_escape(video_id) + "\"";
+    body += "}";
     const HttpResult res = http_post_json(
         "https://www.youtube.com/youtubei/v1/next?prettyPrint=false", body, headers, cookies);
     if (!res.ok)
@@ -1288,6 +1364,27 @@ bool watch_next(const std::string &video_id, std::string &json, std::string &err
     }
     json = res.body;
     return !json.empty();
+}
+
+bool watch_next(const std::string &video_id, std::string &json, std::string &error)
+{
+    if (video_id.size() != 11)
+    {
+        error = "Invalid video id";
+        return false;
+    }
+    return next_post(video_id, std::string(), json, error);
+}
+
+bool watch_next_continuation(const std::string &continuation, std::string &json,
+                             std::string &error)
+{
+    if (continuation.empty())
+    {
+        error = "Missing continuation";
+        return false;
+    }
+    return next_post(std::string(), continuation, json, error);
 }
 
 bool fetch_meta(const std::string &video_id, std::string &json, std::string &error)

@@ -135,7 +135,17 @@ std::vector<std::string> split_artist_names(const std::string &artist)
         if (b <= a)
             return;
         std::string name = artist.substr(a, b - a);
-        if (std::find(out.begin(), out.end(), name) == out.end())
+        // YouTube auto-generated artist channels arrive as "<Name> - Topic".
+        static constexpr const char *kTopic = " - Topic";
+        const size_t topic_len = std::strlen(kTopic);
+        if (name.size() > topic_len &&
+            name.compare(name.size() - topic_len, topic_len, kTopic) == 0)
+        {
+            name.erase(name.size() - topic_len);
+            while (!name.empty() && std::isspace((unsigned char)name.back()))
+                name.pop_back();
+        }
+        if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end())
             out.push_back(std::move(name));
     };
     // Separators used by YouTube Music credits: commas/semicolons, " & ",
@@ -192,6 +202,23 @@ std::vector<std::string> split_artist_names(const std::string &artist)
     push(start, artist.size());
     if (out.empty())
         out.push_back(artist);
+    return out;
+}
+
+std::string ui_format_artists(const std::string &artist)
+{
+    if (artist.empty())
+        return artist;
+    const std::vector<std::string> names = split_artist_names(artist);
+    if (names.empty())
+        return artist;
+    std::string out;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        if (i)
+            out += ", ";
+        out += names[i];
+    }
     return out;
 }
 

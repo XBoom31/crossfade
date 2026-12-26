@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlparse
 
 EXIT_OK = 0
 EXIT_BAD_HEADERS = 2
@@ -663,6 +664,32 @@ def _cookie_map(cookies):
     return mapping
 
 
+def _webview_target_host(site):
+    return "open.spotify.com" if site == "spotify" else "music.youtube.com"
+
+
+def _webview_on_target(url, site):
+    """True once the embedded browser has returned to the signed-in site.
+
+    Accounts pages also carry names such as __Secure-3PAPISID, but for the
+    Google account domain. Treating those as a finished login closed the
+    window while the account chooser was still on screen.
+    """
+    try:
+        parsed = urlparse(url or "")
+        host = (parsed.hostname or "").lower()
+    except Exception:
+        return False
+    return parsed.scheme == "https" and host == _webview_target_host(site)
+
+
+def _webview_login_ready_value(url, mapping, required, site):
+    """Return the required cookie value once the target origin has loaded."""
+    if not _webview_on_target(url, site) or not isinstance(mapping, dict):
+        return ""
+    return mapping.get(required) or ""
+
+
 def run_webview2(out_path, site="google"):
     if sys.platform != "win32":
         return EXIT_NO_ENGINE, "WebView2 is only available on Windows"
@@ -679,7 +706,7 @@ def run_webview2(out_path, site="google"):
     required = "sp_dc" if spotify else "__Secure-3PAPISID"
     target = os.path.join(login.config_dir(), "spotify.json") if spotify else out_path
     title = "Sign in to Spotify" if spotify else "Sign in to crossfade"
-    state = {"ok": False, "closed": False, "error": "",
+    state = {"ok": False, "closed": False, "timed_out": False, "error": "",
              "read_error": "", "seen": ""}
     window = webview.create_window(title, start, width=580, height=860)
 
@@ -694,42 +721,71 @@ def run_webview2(out_path, site="google"):
     def worker(win):
         deadline = time.time() + 900
         last_seen = 0.0
+        last_rejected = None
+        last_checked = 0.0
         while time.time() < deadline:
             if state["closed"]:
                 break
             try:
-                cookies = win.get_cookies() or []
-            except Exception as e:
-                # get_cookies() raises until the first page has loaded; that is
-                # expected while the window is opening.
-                if "before the page has loaded" not in str(e) and not state["read_error"]:
-                    state["read_error"] = str(e)
-                    log(f"WebView2 cookie read failed: {e}")
-                cookies = []
-            mapping = _cookie_map(cookies)
-            if mapping and time.time() - last_seen > 15:
-                # Names only: never log cookie values.
-                names = ", ".join(sorted(mapping)[:20])
-                if names != state["seen"]:
-                    state["seen"] = names
-                    log(f"WebView2 cookies seen: {names}")
-                last_seen = time.time()
-            if mapping.get(required):
+                url = win.get_current_url() or ""
+            except Exception:
+                url = ""
+            # pywebview reads cookies for the current URL. Never sample the
+            # accounts.google.com page: its same-named cookies are not a
+            # YouTube Music session. Wait until the login returns to the site.
+            if _webview_on_target(url, site):
                 try:
-                    if spotify:
-                        _write_cookies(target, {"sp_dc": mapping["sp_dc"]},
-                                       filter_auth=False)
-                    else:
-                        _write_cookies(target, mapping)
-                    state["ok"] = True
+                    cookies = win.get_cookies() or []
                 except Exception as e:
-                    state["error"] = str(e)
-                try:
-                    win.destroy()
-                except Exception:
-                    pass
-                return
+                    # get_cookies() raises until the first page has loaded;
+                    # that is expected while the window is opening.
+                    if "before the page has loaded" not in str(e) and not state["read_error"]:
+                        state["read_error"] = str(e)
+                        log(f"WebView2 cookie read failed: {e}")
+                    cookies = []
+                mapping = _cookie_map(cookies)
+                if mapping and time.time() - last_seen > 15:
+                    # Names only: never log cookie values.
+                    names = ", ".join(sorted(mapping)[:20])
+                    if names != state["seen"]:
+                        state["seen"] = names
+                        log(f"WebView2 cookies seen: {names}")
+                    last_seen = time.time()
+                required_value = _webview_login_ready_value(url, mapping, required, site)
+                if required_value:
+                    if spotify:
+                        try:
+                            _write_cookies(target, {"sp_dc": required_value},
+                                           filter_auth=False)
+                            state["ok"] = True
+                        except Exception as e:
+                            state["error"] = str(e)
+                        try:
+                            win.destroy()
+                        except Exception:
+                            pass
+                        return
+                    # Verify before closing. A stale cookie must leave the
+                    # window open so the user can finish signing in.
+                    now = time.time()
+                    if required_value != last_rejected or now - last_checked > 15:
+                        last_rejected = required_value
+                        last_checked = now
+                        ok, message = login.verify_cookie_map(mapping)
+                        if ok:
+                            try:
+                                _write_cookies(target, mapping)
+                                state["ok"] = True
+                            except Exception as e:
+                                state["error"] = str(e)
+                            try:
+                                win.destroy()
+                            except Exception:
+                                pass
+                            return
+                        log(f"WebView2 session not accepted yet: {message}")
             time.sleep(0.8)
+        state["timed_out"] = not state["closed"]
         try:
             win.destroy()
         except Exception:
@@ -746,6 +802,8 @@ def run_webview2(out_path, site="google"):
     if state["ok"]:
         return EXIT_OK, ("Spotify sign-in completed" if spotify
                          else "WebView2 sign-in completed")
+    if state["timed_out"]:
+        return EXIT_REJECTED, "Sign-in timed out after 15 minutes"
     if state["closed"]:
         return EXIT_CANCELLED, "Sign-in window closed"
     if state["error"]:
@@ -801,6 +859,7 @@ def cmd_signin(choice):
         order = [engine for engine in order if engine != "webview2"]
     out_path = os.path.join(login.config_dir(), "login-cookies.json")
     attempted = False
+    last_failure = EXIT_NO_ENGINE
     for engine in order:
         log(f"Trying {engine} ...")
         rc, detail = _invoke_engine(engine, out_path)
@@ -818,11 +877,16 @@ def cmd_signin(choice):
             if ok:
                 return EXIT_OK
             attempted = True
+            last_failure = EXIT_REJECTED
             continue
         if rc == EXIT_CANCELLED:
             return EXIT_CANCELLED
+        if rc != EXIT_NO_ENGINE:
+            last_failure = rc
     log("No embedded sign-in engine is available; sign in with your browser "
         "and import the session instead.")
+    if attempted and last_failure != EXIT_NO_ENGINE:
+        return last_failure
     return EXIT_BLOCKED if attempted else EXIT_NO_ENGINE
 
 

@@ -8,6 +8,7 @@
 #include "ui_kbd.h"
 #include "ui_theme.h"
 #include "ui_notify.h"
+#include "jokes.h"
 #include <thread>
 #include <algorithm>
 #include <cctype>
@@ -387,7 +388,12 @@ void draw_albums_panel(AppState &state)
         const float off = (1.0f - t) * ui_anim_offset(10.0f);
         ImGui::SetCursorPosY(p.y + off);
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, t);
-        ui_section_header("Saved Albums", (std::to_string(state.saved_albums.size()) + (state.saved_albums.size() == 1 ? " album" : " albums")).c_str());
+        const std::string albums_meta =
+            std::to_string(state.saved_albums.size()) +
+            (state.saved_albums.size() == 1 ? " album  \xC2\xB7  " : " albums  \xC2\xB7  ") +
+            jokes::pick("page|albums|" + std::to_string(ui_page_epoch()), "page_albums",
+                        jokes::kAlbumsTaglines);
+        ui_section_header("Saved Albums", albums_meta.c_str());
         ImGui::PopStyleVar();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - off);
     }
@@ -395,7 +401,11 @@ void draw_albums_panel(AppState &state)
     if (state.saved_albums.empty())
     {
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, anim.stagger(0.08f, 0.5f));
-        ui_empty_state(UiIcon::Album, "No saved albums", "Save an album from any track or album page");
+        ui_empty_state(
+            UiIcon::Album, "No saved albums",
+            jokes::pick("empty|saved_albums|" + std::to_string(ui_page_epoch()),
+                        "empty_albums", jokes::kEmptyAlbums)
+                .c_str());
         ImGui::PopStyleVar();
         return;
     }
@@ -425,7 +435,7 @@ void draw_albums_panel(AppState &state)
             ImGui::SameLine(0.0f, gap);
 
         ImGui::PushID(i);
-        std::string meta = album.artist;
+        std::string meta = ui_format_artists(album.artist);
         if (!album.year.empty())
             meta += (meta.empty() ? "" : "  ·  ") + album.year;
         if (album.track_count > 0)
@@ -516,7 +526,9 @@ void draw_album_panel(AppState &state)
 
     const float art = std::min(170.0f * m.layout_scale, ImGui::GetContentRegionAvail().x * 0.34f);
     const ImVec2 hero_pos = ImGui::GetCursorScreenPos();
-    TextureInfo ti = state.album_thumbnail_url.empty() ? TextureInfo{} : texture_info(state.album_thumbnail_url);
+    TextureInfo ti = state.album_thumbnail_url.empty()
+                         ? TextureInfo{}
+                         : texture_cover_info_hires(state.album_thumbnail_url);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     if (ti.id)
     {
@@ -781,7 +793,12 @@ void draw_album_panel(AppState &state)
     if (state.album_tracks.empty())
     {
         if (state.album_loading)
-            ui_empty_state(UiIcon::Album, "Loading album", "Fetching tracks");
+            ui_empty_state(
+                UiIcon::Album, "Loading album",
+                jokes::pick("loading|album|" + state.album_browse_id + "|" +
+                                std::to_string(ui_page_epoch()),
+                            "loading", jokes::kLoadingLines)
+                    .c_str());
         else if (state.album_failed)
         {
             if (ui_error_state(state.album_error_msg.empty()
@@ -798,7 +815,12 @@ void draw_album_panel(AppState &state)
             }
         }
         else
-            ui_empty_state(UiIcon::Album, "No playable tracks", "This album has no tracks available");
+            ui_empty_state(
+                UiIcon::Album, "No playable tracks",
+                jokes::pick("empty|album_tracks|" + state.album_browse_id + "|" +
+                                std::to_string(ui_page_epoch()),
+                            "empty_albums", jokes::kEmptyAlbums)
+                    .c_str());
         ui_draw_scroll_edge_fades(0.0f);
         ImGui::EndChild();
         if (album_artist_clicked)

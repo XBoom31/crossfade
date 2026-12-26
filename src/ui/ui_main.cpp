@@ -1,4 +1,4 @@
-#include "tasks.h"
+﻿#include "tasks.h"
 #include "ui.h"
 #include "ui_hero.h"
 #include "ui_backdrop.h"
@@ -9,6 +9,7 @@
 #include "ui_notify.h"
 #include "ui_theme.h"
 #include "diagnostics.h"
+#include "jokes.h"
 #include "paths.h"
 #include "mpvplayer.h"
 #include "video_surface.h"
@@ -63,67 +64,54 @@ static bool page_heading_for_state(const AppState &state, std::string &title,
 {
     title.clear();
     subtitle.clear();
+    const std::string page_suffix = "|" + std::to_string(ui_page_epoch());
     switch (state.current_tab)
     {
     case Tab::Home:
-        if (!state.search_buffer[0])
-            return false; // Home's section header carries the page identity.
-        title = "Search";
-        subtitle = "Your library + YouTube Music";
-        return true;
+        // Home's section header carries the page identity. Once a Home search
+        // is active the top-bar search pill already owns the query; a second
+        // "Search" heading above the Top Result hero just duplicates it.
+        return false;
     case Tab::Downloads:
         title = "Downloads";
-        subtitle = "Your offline library";
+        subtitle = jokes::pick("page|downloads" + page_suffix, "page_downloads",
+                               jokes::kDownloadTaglines);
         return true;
     case Tab::Radio:
-        title = "Radio";
-        subtitle = "Endless stations";
-        return true;
+    case Tab::YouTube:
+    case Tab::Albums:
+    case Tab::Artists:
+    case Tab::Stats:
+    case Tab::Queue:
+    case Tab::Party:
+    case Tab::Podcasts:
+        // These pages open on their own hero / section header (Radio station
+        // hero, Saved Albums/Artists, Listening Stats, NEXT UP, Start a party,
+        // Podcasts hero, Your YouTube Playlists). A second generic page title
+        // above them just duplicates the page identity.
+        return false;
     case Tab::Liked:
         title = "Liked";
-        subtitle = "Songs you love";
+        subtitle = jokes::pick("page|liked" + page_suffix, "page_liked", jokes::kLikedTaglines);
         return true;
     case Tab::Playlists:
-        title = "Playlists";
-        subtitle = "Your playlists";
-        return true;
-    case Tab::YouTube:
-        title = "YouTube Library";
-        subtitle = "Your YouTube account";
-        return true;
-    case Tab::Albums:
-        title = "Albums";
-        return true;
-    case Tab::Artists:
-        title = "Artists";
-        return true;
+        // The Playlists view owns its hero header now, so the generic page
+        // heading would stack a second title above it.
+        return false;
     case Tab::History:
         title = "History";
-        subtitle = "Recently played";
-        return true;
-    case Tab::Stats:
-        title = "Stats";
-        subtitle = "Your listening, at a glance";
-        return true;
-    case Tab::Queue:
-        title = "Up Next";
-        subtitle = "Playback queue";
-        return true;
-    case Tab::Party:
-        title = "Party";
-        return true;
-    case Tab::Podcasts:
-        title = "Podcasts";
-        subtitle = "Shows and episodes";
+        subtitle = jokes::pick("page|history" + page_suffix, "page_history",
+                               jokes::kHistoryTaglines);
         return true;
     case Tab::Settings:
         title = "Settings";
-        subtitle = "Make crossfade yours";
+        subtitle = jokes::pick("page|settings" + page_suffix, "page_settings",
+                               jokes::kSettingsTaglines);
         return true;
     case Tab::Studio:
-        title = "Studio";
-        subtitle = "Songwriting";
-        return true;
+        // Studio renders its own fixed-viewport top bar; the generic page
+        // heading would steal vertical space from the single-screen layout.
+        return false;
     default:
         return false;
     }
@@ -456,9 +444,16 @@ static void draw_search_album_grid(AppState &state)
     if (!results || results->empty())
     {
         if (state.search_loading)
-            ui_searching_state(UiIcon::Search, "Searching albums", "Looking across YouTube Music");
+            ui_searching_state(
+                UiIcon::Search, "Searching albums",
+                jokes::pick("searching|albums|" + std::string(state.search_buffer) + "|" + std::to_string(ui_page_epoch()), "searching", jokes::kSearchingLines)
+                    .c_str());
         else
-            ui_empty_state(UiIcon::Album, "No albums found", "Try a different search");
+            ui_empty_state(
+                UiIcon::Album, "No albums found",
+                jokes::pick("empty|search_albums|" + std::string(state.search_buffer) + "|" + std::to_string(ui_page_epoch()), "empty_albums",
+                            jokes::kEmptyAlbums)
+                    .c_str());
         return;
     }
 
@@ -483,7 +478,7 @@ static void draw_search_album_grid(AppState &state)
         ImGui::PushID(i);
         std::string meta = album.artist;
         if (!album.year.empty())
-            meta += (meta.empty() ? "" : "  ·  ") + album.year;
+            meta += (meta.empty() ? "" : "  Â·  ") + album.year;
         MediaCardResult r = ui_media_card("##search_album", album.title, meta,
                                           album.thumbnail_url, col_w, art, false, false,
                                           1.0f, i);
@@ -518,9 +513,16 @@ static void draw_search_artist_grid(AppState &state)
     if (!results || results->empty())
     {
         if (state.search_loading)
-            ui_searching_state(UiIcon::Search, "Searching artists", "Looking across YouTube Music");
+            ui_searching_state(
+                UiIcon::Search, "Searching artists",
+                jokes::pick("searching|artists|" + std::string(state.search_buffer) + "|" + std::to_string(ui_page_epoch()), "searching", jokes::kSearchingLines)
+                    .c_str());
         else
-            ui_empty_state(UiIcon::Artist, "No artists found", "Try a different name");
+            ui_empty_state(
+                UiIcon::Artist, "No artists found",
+                jokes::pick("empty|search_artists|" + std::string(state.search_buffer) + "|" + std::to_string(ui_page_epoch()), "empty_artists",
+                            jokes::kEmptyArtists)
+                    .c_str());
         return;
     }
 
@@ -581,7 +583,11 @@ static void draw_search_playlist_grid(AppState &state)
 
     if (matches.empty())
     {
-        ui_empty_state(UiIcon::Playlist, "No playlists found", "Try a different name");
+        ui_empty_state(
+            UiIcon::Playlist, "No playlists found",
+            jokes::pick("empty|search_playlists|" + std::string(state.search_buffer) + "|" + std::to_string(ui_page_epoch()), "empty_playlists",
+                        jokes::kEmptyPlaylists)
+                .c_str());
         return;
     }
 
@@ -645,9 +651,14 @@ static bool draw_list_hero(AppState &state, const std::vector<Track> &tracks,
 {
     const char *eyebrow = liked ? "YOUR LIBRARY" : downloads ? "OFFLINE" : "TIMELINE";
     const char *title = liked ? "Liked Songs" : downloads ? "Downloaded Songs" : "Recently Played";
-    const char *sub = liked ? "Songs you love, one place"
-                           : downloads ? "Stored on this device"
-                                       : "Everything you've played, newest first";
+    const std::string hero_suffix = "|" + std::to_string(ui_page_epoch());
+    const std::string sub =
+        liked ? jokes::pick("hero|liked" + hero_suffix, "hero_liked",
+                            jokes::kLikedTaglines)
+              : downloads ? jokes::pick("hero|downloads" + hero_suffix,
+                                        "hero_downloads", jokes::kDownloadTaglines)
+                          : jokes::pick("hero|history" + hero_suffix,
+                                        "hero_history", jokes::kHistoryTaglines);
     const UiIcon fallback = liked ? UiIcon::Heart
                                   : downloads ? UiIcon::Download : UiIcon::History;
     const std::string cover = tracks.empty() ? std::string() : tracks.front().thumbnail_url;
@@ -844,13 +855,16 @@ static void draw_guest_home_landing(AppState &state)
     const ImVec2 hint_ts = ImGui::CalcTextSize(hint);
     const char *hint2 = "Search works; sign in to see YouTube's feed.";
     const ImVec2 hint2_ts = ImGui::CalcTextSize(hint2);
+    const std::string joke_line =
+        jokes::pick("guest_home|" + std::to_string(ui_page_epoch()), "guest_home", jokes::kGuestLines);
+    const ImVec2 joke_ts = ImGui::CalcTextSize(joke_line.c_str());
     const char *sign_in = "Sign in";
     const ImVec2 sign_ts = ImGui::CalcTextSize(sign_in);
     const ImVec2 sign_btn(std::max(sign_ts.x + m.space_6, m.control_h * 2.0f),
                           m.control_h);
     const float line_gap = m.space_1 + 2.0f * m.layout_scale;
     const float block_h = field_h + m.space_4 + hint_ts.y + line_gap + hint2_ts.y +
-                          m.space_3 + sign_btn.y;
+                          line_gap + joke_ts.y + m.space_3 + sign_btn.y;
     const float y0 = start.y + std::max(m.space_4, (avail.y - block_h) * 0.5f);
 
     ImGui::SetCursorScreenPos(ImVec2(start.x + (avail.x - field_w) * 0.5f, y0));
@@ -859,13 +873,19 @@ static void draw_guest_home_landing(AppState &state)
     const float hint_y = y0 + field_h + m.space_4;
     ImGui::SetCursorScreenPos(ImVec2(start.x + (avail.x - hint_ts.x) * 0.5f, hint_y));
     ImGui::TextColored(ui_c().text_muted, "%s", hint);
+    const float hint2_y = hint_y + hint_ts.y + line_gap;
     ImGui::SetCursorScreenPos(
-        ImVec2(start.x + (avail.x - hint2_ts.x) * 0.5f, hint_y + hint_ts.y + line_gap));
+        ImVec2(start.x + (avail.x - hint2_ts.x) * 0.5f, hint2_y));
     ImGui::TextColored(ui_c().text_dim, "%s", hint2);
+
+    const float joke_y = hint2_y + hint2_ts.y + line_gap;
+    ImGui::SetCursorScreenPos(
+        ImVec2(start.x + (avail.x - joke_ts.x) * 0.5f, joke_y));
+    ImGui::TextColored(ui_c().text_muted, "%s", joke_line.c_str());
 
     ImGui::SetCursorScreenPos(
         ImVec2(start.x + (avail.x - sign_btn.x) * 0.5f,
-               hint_y + hint_ts.y + line_gap + hint2_ts.y + m.space_3));
+               joke_y + joke_ts.y + m.space_3));
     if (ui_ghost_button(sign_in, sign_btn))
     {
         state.settings_focus_auth = true;
@@ -1036,118 +1056,6 @@ bool downloads_matches(const Track &t, const std::string &q_lower)
            lower_copy(t.id).find(q_lower) != std::string::npos;
 }
 
-struct DownloadsLayout
-{
-    bool show_size = false;
-    float full_w = 0.0f;
-    float row_pad_x = 0.0f;
-    float rank_w = 0.0f;
-    float index_x = 0.0f;
-    float art = 0.0f;
-    float art_x = 0.0f;
-    float text_gap = 0.0f;
-    float text_x = 0.0f;
-    float text_w = 1.0f;
-    float title_base = 0.0f;
-    float meta_base = 0.0f;
-    float title_line = 0.0f;
-    float meta_line = 0.0f;
-    float inner_gap = 0.0f;
-    float row_h = 0.0f;
-    float pitch = 0.0f;
-    float more_w = 0.0f;
-    float more_x = 0.0f;
-    float plays_w = 0.0f;
-    float plays_right = 0.0f;
-    float size_w = 0.0f;
-    float size_right = 0.0f;
-    float size_x = 0.0f;
-    float time_w = 0.0f;
-    float time_x = 0.0f;
-    float time_right = 0.0f;
-    float action_btn = 0.0f;
-    float action_gap = 0.0f;
-    float actions_w = 0.0f;
-    float actions_left = 0.0f;
-    float actions_right = 0.0f;
-};
-
-DownloadsLayout compute_downloads_layout(float full_w, bool show_size, const UiMetrics &m)
-{
-    DownloadsLayout q;
-    q.show_size = show_size;
-    q.full_w = std::max(1.0f, full_w);
-    q.row_pad_x = 10.0f * m.layout_scale;
-    q.rank_w = 30.0f * m.layout_scale;
-    q.index_x = q.row_pad_x + q.rank_w * 0.5f;
-    q.art = ui_elem("list_thumb", 44.0f);
-    q.art_x = q.row_pad_x + q.rank_w;
-    q.text_gap = m.space_3;
-    q.text_x = q.art_x + q.art + q.text_gap;
-    q.title_base = 22.0f * ui_elem_mult("list_title");
-    q.meta_base = 16.5f * ui_elem_mult("list_meta");
-    q.title_line = q.title_base * m.text_scale * 1.22f;
-    q.meta_line = q.meta_base * m.text_scale * 1.24f;
-    q.inner_gap = m.space_1;
-    const float pad_y = ui_elem("list_row", 7.0f);
-    q.row_h = std::max(q.art, q.title_line + q.inner_gap + q.meta_line) + pad_y * 2.0f;
-    q.pitch = q.row_h + m.row_gap;
-    q.more_w = 32.0f * m.layout_scale;
-    q.more_x = q.full_w - q.row_pad_x - q.more_w;
-    q.time_w = 56.0f * m.layout_scale;
-    q.time_right = q.more_x - m.space_2;
-    q.time_x = q.time_right - q.time_w;
-    q.size_w = show_size ? 72.0f * m.layout_scale : 0.0f;
-    q.size_right = show_size ? q.time_x - m.space_3 : q.time_x;
-    q.size_x = q.size_right - q.size_w;
-    q.plays_w = 54.0f * m.layout_scale;
-    q.plays_right = show_size ? q.size_x - m.space_3 : q.time_x - m.space_3;
-    q.action_btn = 30.0f * m.layout_scale;
-    q.action_gap = 2.0f * m.layout_scale;
-    q.actions_w = q.action_btn * 3.0f + q.action_gap * 2.0f;
-    q.actions_right = q.time_x - m.space_3;
-    q.actions_left = q.actions_right - q.actions_w;
-    const float plays_x = q.plays_right - q.plays_w;
-    const float reserve_left = std::min(plays_x, q.actions_left);
-    q.text_w = std::max(1.0f, reserve_left - m.space_3 - q.text_x);
-    return q;
-}
-
-void draw_downloads_column_labels(float avail, const DownloadsLayout &ql,
-                                  const UiMetrics &m)
-{
-    const float h = 18.0f * m.layout_scale;
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    const float fs = 12.0f * m.text_scale;
-    ImFont *font = g_ui_fonts.medium;
-    const ImU32 col = ui_with_alpha(ui_text_dim_u32(), 0.95f);
-    auto label_left = [&](const char *text, float x) {
-        const ImVec2 sz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, text);
-        dl->AddText(font, fs, ImVec2(origin.x + x, origin.y + (h - sz.y) * 0.5f),
-                    col, text);
-    };
-    auto label_right = [&](const char *text, float x) {
-        const ImVec2 sz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, text);
-        dl->AddText(font, fs, ImVec2(origin.x + x - sz.x, origin.y + (h - sz.y) * 0.5f),
-                    col, text);
-    };
-    {
-        const char *text = "#";
-        const ImVec2 sz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, text);
-        dl->AddText(font, fs,
-                    ImVec2(origin.x + ql.index_x - sz.x * 0.5f,
-                           origin.y + (h - sz.y) * 0.5f),
-                    col, text);
-    }
-    label_left("TRACK", ql.text_x);
-    label_right("PLAYS", ql.plays_right);
-    if (ql.show_size)
-        label_right("SIZE", ql.size_right);
-    label_right("TIME", ql.time_right);
-    ImGui::Dummy(ImVec2(avail, h + m.space_1));
-}
-
 void draw_downloads_empty_state(const char *title, const char *hint)
 {
     const UiMetrics &m = ui_m();
@@ -1304,7 +1212,10 @@ static void draw_downloads_page(AppState &state)
             break;
         }
     }
-    const DownloadsLayout ql = compute_downloads_layout(avail, any_size, m);
+    const bool any_album = ui_tracks_have_album(work);
+    const UiTrackListMetrics lm =
+        ui_track_list_metrics(ui_elem("list_thumb", 44.0f), false);
+    const float pitch = lm.pitch;
 
     // ---- Summary stats + actions bar (matches Up Next) ----
     {
@@ -1650,7 +1561,7 @@ static void draw_downloads_page(AppState &state)
     const bool fade_enabled = state.settings.edge_fade_height > 0.5f;
     const float fade_base =
         fade_enabled
-            ? std::clamp(ql.row_h * 0.72f / std::max(0.001f, m.layout_scale),
+            ? std::clamp(lm.row_h * 0.72f / std::max(0.001f, m.layout_scale),
                          32.0f, 40.0f)
             : 0.0f;
     const float fade_px = ui_px(fade_base);
@@ -1658,23 +1569,28 @@ static void draw_downloads_page(AppState &state)
     if (work.empty())
     {
         const bool filtered = !filter_lower.empty() || is_local_search_list(state);
+        const std::string empty_suffix =
+            "|" + filter_lower + "|" + std::to_string(ui_page_epoch());
+        const std::string hint =
+            filtered
+                ? jokes::pick("empty|downloads_filter" + empty_suffix,
+                              "filter_no_match", jokes::kFilterNoMatchLines)
+                : jokes::pick("empty|downloads" + empty_suffix, "empty_downloads",
+                              jokes::kEmptyDownloads);
         draw_downloads_empty_state(
             filtered ? "No downloads match your filter" : "No offline tracks yet",
-            filtered ? "Try a different title, artist, or album, or clear the filter."
-                     : "Right-click a track and choose Download to keep it offline.");
+            hint.c_str());
         ImGui::Dummy(ImVec2(0.0f, m.space_4));
         ui_draw_scroll_edge_fades(fade_base);
         return;
     }
 
-    draw_downloads_column_labels(avail, ql, m);
-
     const double reveal_start = ui_anim_track_list_reveal(
         "downloads", work, (uint64_t)(uintptr_t)&state.downloaded_tracks);
     const float start_y = ImGui::GetCursorPosY();
-    auto kbd_list = ui_kbd::list_begin("downloads", count, ql.pitch, 1);
+    auto kbd_list = ui_kbd::list_begin("downloads", count, pitch, 1);
     ImGuiListClipper clipper;
-    clipper.Begin(count, ql.pitch);
+    clipper.Begin(count, pitch);
     ui_kbd::list_include(clipper);
 
     bool request_delete_popup = false;
@@ -1683,203 +1599,54 @@ static void draw_downloads_page(AppState &state)
 
     while (clipper.Step())
     {
-        ImGui::SetCursorPosY(start_y + clipper.DisplayStart * ql.pitch);
+        ImGui::SetCursorPosY(start_y + clipper.DisplayStart * pitch);
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
         {
             const Track &track = work[(size_t)i];
-            const ImVec2 row_origin = ImGui::GetCursorScreenPos();
-            const float row_x = row_origin.x;
-            const float row_y = row_origin.y;
-
-            float appear = 1.0f;
-            if (ui_animations_enabled() && reveal_start > 0.0)
+            const DownloadFileMeta &meta = meta_of(track);
+            TrackRowOptions opt;
+            opt.show_rank = true;
+            opt.rank = i + 1;
+            opt.show_album = any_album;
+            opt.show_plays = true;
+            opt.show_size = any_size;
+            if (any_size && meta.has_size)
             {
-                const float dur = std::max(0.001f, ui_anim_duration(0.22f));
-                const int stag = std::max(0, i - clipper.DisplayStart);
-                const float delay = ui_anim_delay(0.018f * (float)std::min(stag, 16));
-                const float t = std::clamp(
-                    (float)((ImGui::GetTime() - reveal_start - delay) / dur),
-                    0.0f, 1.0f);
-                appear = ui_anim_ease_out(t);
-                if (t < 1.0f)
-                    ui_anim_request();
-            }
-            const float slide = (1.0f - appear) * ui_anim_offset(ui_px(6.0f));
-            const float draw_y = row_y + slide;
-
-            const ImVec2 amin(row_x + ql.art_x,
-                              draw_y + (ql.row_h - ql.art) * 0.5f);
-            const ImVec2 amax(amin.x + ql.art, amin.y + ql.art);
-            const float text_x = row_x + ql.text_x;
-            const float more_x = row_x + ql.more_x;
-            const float more_y = draw_y + (ql.row_h - ql.more_w) * 0.5f;
-            const float action_y = draw_y + (ql.row_h - ql.action_btn) * 0.5f;
-            const float actions_left_x = row_x + ql.actions_left;
-            const float actions_right_x = actions_left_x + ql.actions_w;
-
-            ui_kbd::SuspendItems suspend_items;
-            ImGui::PushID(i);
-            const ImVec2 row_min(row_x, draw_y);
-            const ImVec2 row_max(row_x + ql.full_w, draw_y + ql.row_h);
-            ui_kbd::hint_row(i, row_min, row_max);
-
-            ImGui::SetCursorScreenPos(ImVec2(row_x, row_y));
-            ImGui::SetNextItemAllowOverlap();
-            ImGui::InvisibleButton("##download_row", ImVec2(ql.full_w, ql.row_h),
-                                   ImGuiButtonFlags_MouseButtonLeft |
-                                       ImGuiButtonFlags_MouseButtonRight);
-            const ImGuiID row_id = ImGui::GetItemID();
-            const bool row_hovered = ImGui::IsItemHovered();
-            const bool row_left_raw = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-            const bool row_right_raw = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-            const bool row_double_raw =
-                ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-
-            ImGui::SetCursorScreenPos(ImVec2(more_x, more_y));
-            ImGui::PushID(900);
-            ImGui::InvisibleButton("##downloads_more", ImVec2(ql.more_w, ql.more_w));
-            const bool more_hov = ImGui::IsItemHovered();
-            const bool more_clicked = ImGui::IsItemClicked();
-            ImGui::PopID();
-            if (more_hov)
-            {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip("More");
-            }
-
-            const ImGuiIO &io = ImGui::GetIO();
-            const ImVec2 mouse = io.MousePos;
-            const bool window_hovered = ImGui::IsWindowHovered();
-            const bool actions_area_hovered =
-                window_hovered && mouse.x >= actions_left_x &&
-                mouse.x <= actions_right_x && mouse.y >= action_y &&
-                mouse.y <= action_y + ql.action_btn;
-            const bool hovered = row_hovered || actions_area_hovered || more_hov;
-            const bool keyboard_focused = ui_kbd::row_focused(i);
-            const float hover_t =
-                ui_pill_hover_value(row_id, hovered || keyboard_focused);
-            const float vis_hover = hover_t * appear;
-
-            if ((hovered || keyboard_focused) && !track.id.empty())
-            {
-                if (state.hovered_track_id != track.id)
+                opt.size_text = downloads_fmt_size(meta.bytes);
+                std::string tip =
+                    meta.format.empty() ? std::string("Audio") : meta.format;
+                if (track.duration_sec > 0)
                 {
-                    state.hovered_track_id = track.id;
-                    state.hovered_track_since = ImGui::GetTime();
+                    const double kbps =
+                        (double)meta.bytes * 8.0 /
+                        ((double)track.duration_sec * 1000.0);
+                    const int k = (int)std::lround(kbps);
+                    if (k > 0)
+                        tip += "  \xC2\xB7  ~" + std::to_string(k) + " kbps";
                 }
-                state.hovered_track_frame = ImGui::GetFrameCount();
+                opt.size_tooltip = tip;
             }
-            else if (!hovered && !keyboard_focused &&
-                     state.hovered_track_id == track.id)
+            opt.show_duration = true;
+            opt.allow_delete = true;
+            opt.inline_delete = false;
+            opt.art_size = ui_elem("list_thumb", 44.0f);
+            opt.art_click_plays = true;
+            opt.art_click_toggle_current = true;
+            opt.reveal_start = reveal_start;
+            opt.reveal_index = std::max(0, i - clipper.DisplayStart);
+            opt.selected = state.selected_track_ids.count(track.id) > 0;
+            opt.play_index = i;
+            TrackRowResult row = ui_track_row(state, track, i, opt);
+            if (row.deleted || row.delete_action)
             {
-                state.hovered_track_id.clear();
+                s_confirm_delete_id =
+                    row.deleted_id.empty() ? track.id : row.deleted_id;
+                s_confirm_delete_title = track.title;
+                request_delete_popup = true;
             }
-
-            bool action_created = false;
-            bool action_hov[3] = {false, false, false};
-            int action_clicked = -1;
-            if (vis_hover > 0.005f || actions_area_hovered)
+            if (row.clicked)
             {
-                action_created = true;
-                for (int a = 0; a < 3; ++a)
-                {
-                    ImGui::SetCursorScreenPos(
-                        ImVec2(actions_left_x +
-                                   (float)a * (ql.action_btn + ql.action_gap),
-                               action_y));
-                    ImGui::PushID(100 + a);
-                    ImGui::InvisibleButton("##download_action",
-                                           ImVec2(ql.action_btn, ql.action_btn));
-                    action_hov[a] = ImGui::IsItemHovered();
-                    if (ImGui::IsItemClicked())
-                        action_clicked = a;
-                    ImGui::PopID();
-                    if (action_hov[a])
-                    {
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        if (a == 0)
-                            ImGui::SetTooltip(is_track_liked(state, track.id)
-                                                  ? "Unlike"
-                                                  : "Like");
-                        else if (a == 1)
-                            ImGui::SetTooltip("Play next");
-                        else
-                            ImGui::SetTooltip("Add to queue");
-                    }
-                }
-            }
-
-            bool widget_click_captured = more_clicked || action_clicked >= 0;
-            const bool art_clicked =
-                row_left_raw && mouse.x >= amin.x && mouse.x <= amax.x &&
-                mouse.y >= amin.y && mouse.y <= amax.y;
-           const bool current = !state.current_track_id.empty() &&
-                                 track.id == state.current_track_id;
-            if (art_clicked && !widget_click_captured)
-            {
-                widget_click_captured = true;
-                if (current)
-                {
-                    if (state.playing.load())
-                        state.user_pause_requested = true;
-                    else
-                        state.user_play_requested = true;
-                    state.repaint_requested = true;
-                }
-                else
-                    ui_play_track(state, track, i);
-            }
-
-            if (action_clicked == 0)
-                toggle_like(state, track);
-            else if (action_clicked == 1)
-            {
-                if (queue_add_next(state, track))
-                    ui_notify(UiNotifyType::Success, "Play next",
-                              track.title.empty()
-                                  ? "Added to the queue."
-                                  : track.title + " will play next.",
-                              3.0f);
-                else
-                    ui_notify(UiNotifyType::Info, "Already in queue",
-                              track.title.empty()
-                                  ? "This song is already in the queue."
-                                  : track.title + " is already in the queue.",
-                              3.0f);
-            }
-            else if (action_clicked == 2)
-            {
-                if (queue_add_end(state, track))
-                    ui_notify(UiNotifyType::Success, "Added to queue",
-                              track.title.empty()
-                                  ? "Added to the queue."
-                                  : track.title + " added to the queue.",
-                              3.0f);
-                else
-                    ui_notify(UiNotifyType::Info, "Already in queue",
-                              track.title.empty()
-                                  ? "This song is already in the queue."
-                                  : track.title + " is already in the queue.",
-                              3.0f);
-            }
-
-            if (row_left_raw && !widget_click_captured)
-                ui_kbd::row_clicked(i);
-
-            const bool plain_click = row_left_raw && !widget_click_captured;
-            if (plain_click)
-            {
-                const bool ctrl = io.KeyCtrl;
-                const bool shift = io.KeyShift;
-                if (ctrl)
-                {
-                    if (state.selected_track_ids.count(track.id))
-                        state.selected_track_ids.erase(track.id);
-                    else
-                        state.selected_track_ids.insert(track.id);
-                    state.selection_anchor = track.id;
-                }
-                else if (shift && !state.selection_anchor.empty())
+                if (row.shift_clicked && !state.selection_anchor.empty())
                 {
                     int anchor_idx = -1;
                     for (int j = 0; j < count; ++j)
@@ -1901,300 +1668,20 @@ static void draw_downloads_page(AppState &state)
                         state.selection_anchor = track.id;
                     }
                 }
+                else if (row.ctrl_clicked)
+                {
+                    if (state.selected_track_ids.count(track.id))
+                        state.selected_track_ids.erase(track.id);
+                    else
+                        state.selected_track_ids.insert(track.id);
+                    state.selection_anchor = track.id;
+                }
                 else
                 {
                     state.selected_track_ids.clear();
                     state.selection_anchor.clear();
                 }
-                if (state.settings.single_click_play && !ctrl && !shift &&
-                    !art_clicked)
-                    ui_play_track(state, track, i);
             }
-
-            const bool row_activated = ui_kbd::row_activated(i);
-            const bool touch_play =
-                plain_click && ui_touch_tap_recent() && !art_clicked;
-            const bool dbl_play = row_double_raw && hovered && !widget_click_captured &&
-                                  !art_clicked && !state.settings.single_click_play;
-            const bool kb_play = row_activated && !widget_click_captured;
-            if (action_clicked < 0 && (touch_play || dbl_play || kb_play))
-                ui_play_track(state, track, i);
-
-            const ui_kbd::Action nav_action = ui_kbd::row_action(i);
-            if (nav_action != ui_kbd::Action::None)
-            {
-                switch (nav_action)
-                {
-                case ui_kbd::Action::Like:
-                    toggle_like(state, track);
-                    break;
-                case ui_kbd::Action::Queue:
-                    queue_add_end(state, track);
-                    break;
-                case ui_kbd::Action::Delete:
-                    s_confirm_delete_id = track.id;
-                    s_confirm_delete_title = track.title;
-                    request_delete_popup = true;
-                    break;
-                default:
-                    break;
-                }
-            }
-
-            const bool open_menu =
-                more_clicked ||
-                (row_right_raw && hovered && !actions_area_hovered && !more_hov) ||
-                ui_kbd::row_menu_requested(i);
-            if (open_menu)
-                ImGui::OpenPopup("TrackContextMenu");
-
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            if (keyboard_focused)
-                ui_kbd::draw_ring(row_min, row_max, m.radius_sm);
-            const bool selected = state.selected_track_ids.count(track.id) > 0;
-            const bool visual_range = ui_kbd::row_in_visual_range(i);
-            if (visual_range && !state.selection_context.empty() && !track.id.empty())
-                state.selected_track_ids.insert(track.id);
-            if (current)
-                dl->AddRectFilled(row_min, row_max,
-                                  ui_accent_u32((0.080f + 0.020f * vis_hover) * appear),
-                                  m.radius_sm);
-            else if (selected || visual_range)
-                dl->AddRectFilled(row_min, row_max,
-                                  ui_accent_u32(0.060f * appear), m.radius_sm);
-            else if (vis_hover > 0.001f)
-                dl->AddRectFilled(row_min, row_max,
-                                  ui_accent_u32(0.070f * vis_hover * appear),
-                                  m.radius_sm);
-
-            // Index / active-track equalizer.
-            if (current)
-            {
-                const bool playing = state.playing.load();
-                const bool eq_anim = playing && ui_animations_enabled();
-                const float eq_h = 12.0f * m.layout_scale;
-                const float bar_w = std::max(2.0f * m.layout_scale,
-                                             2.2f * m.layout_scale);
-                const float bar_gap = 2.0f * m.layout_scale;
-                const float total_w = bar_w * 3.0f + bar_gap * 2.0f;
-                const float base_x = row_x + ql.index_x - total_w * 0.5f;
-                const float base_y = draw_y + ql.row_h * 0.5f + eq_h * 0.5f;
-                const float t_eq = eq_anim ? (float)ImGui::GetTime() : 0.0f;
-                const float speeds[3] = {5.4f, 7.1f, 6.2f};
-                const float phases[3] = {0.0f, 1.9f, 3.7f};
-                for (int b = 0; b < 3; ++b)
-                {
-                    const float h01 = eq_anim
-                                          ? 0.28f + 0.72f * (0.5f + 0.5f * std::sin(
-                                                                 t_eq * speeds[b] + phases[b]))
-                                          : 0.36f;
-                    const float bh = eq_h * h01;
-                    const float bx = base_x + (float)b * (bar_w + bar_gap);
-                    dl->AddRectFilled(
-                        ImVec2(bx, base_y - bh), ImVec2(bx + bar_w, base_y),
-                        ui_with_alpha(ui_accent_u32(eq_anim ? 0.95f : 0.46f),
-                                      appear),
-                        bar_w * 0.5f);
-                }
-                if (eq_anim)
-                    ui_anim_request();
-            }
-            else
-            {
-                const std::string idx = std::to_string(i + 1);
-                const float idx_fs = 14.5f * m.text_scale;
-                const ImVec2 isz = g_ui_fonts.medium->CalcTextSizeA(
-                    idx_fs, FLT_MAX, 0.0f, idx.c_str());
-                dl->AddText(g_ui_fonts.medium, idx_fs,
-                            ImVec2(row_x + ql.index_x - isz.x * 0.5f,
-                                   draw_y + (ql.row_h - isz.y) * 0.5f),
-                            ui_with_alpha(ui_text_muted_u32(), appear * 0.92f),
-                            idx.c_str());
-            }
-
-            std::string thumb = track.thumbnail_url;
-            if (thumb.empty() && !track.id.empty() &&
-                track.id.rfind("local:", 0) != 0)
-                thumb = "https://img.youtube.com/vi/" + track.id + "/hqdefault.jpg";
-            ui_draw_cover(dl, thumb, amin, amax, m.radius_sm, appear, UiIcon::Album,
-                          "downloads_row", false, false);
-            if (vis_hover > 0.001f)
-            {
-                dl->AddRectFilled(amin, amax,
-                                  IM_COL32(0, 0, 0, (int)(112.0f * vis_hover)),
-                                  m.radius_sm);
-                const ImVec2 pc((amin.x + amax.x) * 0.5f, (amin.y + amax.y) * 0.5f);
-                const float badge_r = ql.art * 0.28f;
-                dl->AddCircleFilled(pc, badge_r,
-                                    ui_accent_u32(0.95f * vis_hover), 24);
-                const float icon_s = ql.art * 0.26f;
-                const bool show_pause = current && state.playing.load();
-                ui_draw_icon(dl, show_pause ? UiIcon::Pause : UiIcon::Play,
-                             ImVec2(pc.x + (show_pause ? 0.0f : 1.0f * m.layout_scale),
-                                    pc.y),
-                             icon_s,
-                             ui_with_alpha(ui_col(ui_c().on_accent), vis_hover),
-                             std::clamp(icon_s * 0.096f, 1.3f, 2.0f));
-            }
-
-            std::string title_str =
-                track.title.empty() ? "Unknown Title" : track.title;
-            std::string artist_str =
-                track.artist.empty() ? "Unknown Artist" : track.artist;
-            if (track.is_video)
-                artist_str = "Video  \xC2\xB7  " + artist_str;
-            const bool unknown_artist = track.artist.empty() ||
-                                        track.artist == "Unknown" ||
-                                        track.artist == "Unknown Artist";
-            const std::string title_draw = ui_ellipsize(
-                g_ui_fonts.medium, ql.title_base, title_str, ql.text_w);
-            const std::string artist_draw = ui_ellipsize(
-                g_ui_fonts.body, ql.meta_base, artist_str, ql.text_w);
-            const float title_fs = ql.title_base * m.text_scale;
-            const float meta_fs = ql.meta_base * m.text_scale;
-            const float block_h = ql.title_line + ql.inner_gap + ql.meta_line;
-            const float ty = draw_y + (ql.row_h - block_h) * 0.5f;
-            dl->PushClipRect(ImVec2(text_x - 2.0f, draw_y),
-                             ImVec2(text_x + ql.text_w + 2.0f, draw_y + ql.row_h),
-                             true);
-            dl->AddText(g_ui_fonts.medium, title_fs, ImVec2(text_x, ty),
-                        ui_with_alpha(ui_text_u32(), appear), title_draw.c_str());
-            dl->AddText(g_ui_fonts.body, meta_fs,
-                        ImVec2(text_x, ty + ql.title_line + ql.inner_gap),
-                        ui_with_alpha(unknown_artist ? ui_text_muted_u32()
-                                                     : ui_text_dim_u32(),
-                                      unknown_artist ? 0.86f * appear : appear),
-                        artist_draw.c_str());
-            dl->PopClipRect();
-
-            const DownloadFileMeta &meta = meta_of(track);
-            auto right_text = [&](const std::string &text, float right_x, ImU32 col,
-                                  float fs) {
-                if (text.empty())
-                    return;
-                const ImVec2 sz = g_ui_fonts.body->CalcTextSizeA(
-                    fs, FLT_MAX, 0.0f, text.c_str());
-                dl->AddText(g_ui_fonts.body, fs,
-                            ImVec2(right_x - sz.x, draw_y + (ql.row_h - sz.y) * 0.5f),
-                            col, text.c_str());
-            };
-            const float col_alpha =
-                appear * (1.0f - std::clamp(vis_hover, 0.0f, 1.0f));
-            if (col_alpha > 0.01f)
-            {
-                const int plays = play_count_for(state, track.id);
-                if (plays > 0)
-                    right_text(std::to_string(plays), row_x + ql.plays_right,
-                               ui_with_alpha(ui_text_dim_u32(), col_alpha * 0.90f),
-                               meta_fs);
-                else
-                    right_text("\xE2\x80\x94", row_x + ql.plays_right,
-                               ui_with_alpha(ui_text_muted_u32(), col_alpha * 0.75f),
-                               meta_fs);
-                if (ql.show_size)
-                {
-                    if (meta.has_size)
-                        right_text(downloads_fmt_size(meta.bytes),
-                                   row_x + ql.size_right,
-                                   ui_with_alpha(ui_text_dim_u32(), col_alpha * 0.95f),
-                                   meta_fs);
-                    else
-                        right_text("\xE2\x80\x94", row_x + ql.size_right,
-                                   ui_with_alpha(ui_text_muted_u32(),
-                                                 col_alpha * 0.75f),
-                                   meta_fs);
-                }
-            }
-            if (track.duration_sec > 0)
-                right_text(ui_format_duration(track.duration_sec),
-                           row_x + ql.time_right,
-                           ui_with_alpha(ui_text_dim_u32(), appear * 0.92f), meta_fs);
-
-            if (meta.has_size && row_hovered && !actions_area_hovered && !more_hov)
-            {
-                const float sx0 = row_x + ql.size_x;
-                const float sx1 = row_x + ql.size_right;
-                if (mouse.x >= sx0 - 4.0f && mouse.x <= sx1 + 4.0f &&
-                    mouse.y >= draw_y && mouse.y <= draw_y + ql.row_h)
-                {
-                    std::string tip = meta.format.empty() ? std::string("Audio")
-                                                          : meta.format;
-                    if (track.duration_sec > 0)
-                    {
-                        const double kbps =
-                            (double)meta.bytes * 8.0 /
-                            ((double)track.duration_sec * 1000.0);
-                        const int k = (int)std::lround(kbps);
-                        if (k > 0)
-                            tip += "  \xC2\xB7  ~" + std::to_string(k) + " kbps";
-                    }
-                    ImGui::SetTooltip("%s", tip.c_str());
-                }
-            }
-
-            const float qa = appear * std::clamp(vis_hover, 0.0f, 1.0f);
-            if (action_created && qa > 0.001f)
-            {
-                const UiIcon icons[3] = {UiIcon::Heart, UiIcon::MoveTop,
-                                         UiIcon::QueueAdd};
-                const bool liked = is_track_liked(state, track.id);
-                for (int a = 0; a < 3; ++a)
-                {
-                    const ImVec2 bmin(
-                        actions_left_x +
-                            (float)a * (ql.action_btn + ql.action_gap),
-                        action_y);
-                    const ImVec2 bmax(bmin.x + ql.action_btn,
-                                      bmin.y + ql.action_btn);
-                    const bool active = a == 0 && liked;
-                    if (active)
-                        dl->AddRectFilled(bmin, bmax, ui_accent_u32(0.95f * qa),
-                                          m.radius_sm);
-                    else if (action_hov[a])
-                        dl->AddRectFilled(bmin, bmax, ui_accent_u32(0.10f * qa),
-                                          m.radius_sm);
-                    const ImU32 col =
-                        active
-                            ? ui_with_alpha(ui_col(ui_c().on_accent), qa)
-                            : ui_with_alpha(action_hov[a] ? ui_text_u32()
-                                                          : ui_text_dim_u32(),
-                                            qa);
-                    const float icon_s = ql.action_btn * 0.52f;
-                    ui_draw_icon(dl, icons[a],
-                                 ImVec2((bmin.x + bmax.x) * 0.5f,
-                                        (bmin.y + bmax.y) * 0.5f),
-                                 icon_s, col,
-                                 std::clamp(icon_s * 0.096f, 1.3f, 2.0f));
-                }
-            }
-
-            if (more_hov)
-                dl->AddRectFilled(ImVec2(more_x, more_y),
-                                  ImVec2(more_x + ql.more_w, more_y + ql.more_w),
-                                  ui_accent_u32(0.10f * appear), m.radius_sm);
-            {
-                const float icon_s = ql.more_w * 0.52f;
-                ui_draw_icon(dl, UiIcon::More,
-                             ImVec2(more_x + ql.more_w * 0.5f,
-                                    more_y + ql.more_w * 0.5f),
-                             icon_s,
-                             ui_with_alpha(more_hov ? ui_text_u32()
-                                                    : ui_text_muted_u32(),
-                                           appear),
-                             std::clamp(icon_s * 0.096f, 1.3f, 2.0f));
-            }
-
-            bool delete_requested = false;
-            ui_track_context_menu(state, track, true, false, nullptr, nullptr,
-                                  &delete_requested);
-            if (delete_requested)
-            {
-                s_confirm_delete_id = track.id;
-                s_confirm_delete_title = track.title;
-                request_delete_popup = true;
-            }
-            ImGui::PopID();
-            ImGui::SetCursorScreenPos(ImVec2(row_origin.x, row_y + ql.pitch));
         }
     }
 
@@ -2414,15 +1901,18 @@ static void draw_list_page(AppState &state, const AppLayout &layout, float width
 
     // The Home search field belongs to guests: with an account the feed itself
     // is the page, and the header field is right above it. Guests have no feed
-    // to greet them, so the field becomes the content. It stays mounted while
-    // a search is active -- otherwise the first keystroke would unmount the
-    // focused input and focus would be lost after one letter.
+    // to greet them, so the field becomes the content. While a search is
+    // active it only stays mounted if the user is actually typing in it
+    // (otherwise it would duplicate the top-bar search box above the results).
     if (home && backend_is_guest())
     {
         if (home_search)
         {
-            ui_home_search_field(state);
-            ImGui::Dummy(ImVec2(0.0f, m.space_3));
+            if (ui_home_search_field_active())
+            {
+                ui_home_search_field(state);
+                ImGui::Dummy(ImVec2(0.0f, m.space_3));
+            }
         }
         else if (!tracks || tracks->empty())
         {
@@ -2484,6 +1974,9 @@ static void draw_list_page(AppState &state, const AppLayout &layout, float width
     const char *unit = state.search_filter == 1 ? "album" : state.search_filter == 2 ? "artist"
                        : state.search_filter == 3 ? "playlist" : "track";
     meta = searching ? "Searching..." : std::to_string(count) + " " + unit + (count == 1 ? "" : "s");
+    // The Home feed heading stays clean; the track count is redundant there.
+    if (home && !home_search)
+        meta.clear();
 
     // Recent searches sit above the recommendation feed, not between its
     // header and the tracks it describes.
@@ -2625,27 +2118,58 @@ static void draw_list_page(AppState &state, const AppLayout &layout, float width
             }
         }
         else if (searching)
-            ui_searching_state(UiIcon::Search, "Searching YouTube Music", "Looking for tracks");
+            ui_searching_state(
+                UiIcon::Search, "Searching YouTube Music",
+                jokes::pick("searching|home|" + std::string(state.search_buffer) + "|" + std::to_string(ui_page_epoch()), "searching", jokes::kSearchingLines)
+                    .c_str());
         else if (home && state.search_buffer[0])
-            ui_empty_state(UiIcon::Search, "No results", "Try a different search");
+            ui_empty_state(
+                UiIcon::Search, "No results",
+                jokes::pick("empty|home_search|" + std::string(state.search_buffer) + "|" + std::to_string(ui_page_epoch()), "empty_search", jokes::kEmptySearch)
+                    .c_str());
         else if (home && state.home_refreshing.load())
-            ui_empty_state(UiIcon::Equalizer, "Refreshing your feed",
-                           "Fetching from YouTube Music");
+            ui_empty_state(
+                UiIcon::Equalizer, "Refreshing your feed",
+                jokes::pick("loading|home_refresh|" + std::to_string(ui_page_epoch()),
+                            "loading", jokes::kLoadingLines)
+                    .c_str());
         else if (state.loading && home)
-            ui_empty_state(UiIcon::Equalizer, "Loading your music", "Finding something good for you");
+            ui_empty_state(
+                UiIcon::Equalizer, "Loading your music",
+                jokes::pick("loading|home|" + std::to_string(ui_page_epoch()), "loading",
+                            jokes::kLoadingLines)
+                    .c_str());
         else if (is_local_search_list(state))
-            ui_empty_state(UiIcon::Search, "No matches", "Try a different search");
+            ui_empty_state(
+                UiIcon::Search, "No matches",
+                jokes::pick("empty|local_search|" + std::string(state.search_buffer) + "|" + std::to_string(ui_page_epoch()), "empty_search", jokes::kEmptySearch)
+                    .c_str());
         else if (downloads)
-            ui_empty_state(UiIcon::Download, "No downloads yet", "Right-click a track to keep it offline");
+            ui_empty_state(
+                UiIcon::Download, "No downloads yet",
+                jokes::pick("empty|downloads|" + std::to_string(ui_page_epoch()), "empty_downloads",
+                            jokes::kEmptyDownloads)
+                    .c_str());
         else if (state.current_tab == Tab::Liked)
-            ui_empty_state(UiIcon::Heart, "Nothing liked yet", "Tap the heart on a track you love");
+            ui_empty_state(
+                UiIcon::Heart, "Nothing liked yet",
+                jokes::pick("empty|liked|" + std::to_string(ui_page_epoch()), "empty_liked", jokes::kEmptyLiked)
+                    .c_str());
         else if (state.current_tab == Tab::History)
-            ui_empty_state(UiIcon::History, "No listening history", "Your recently played tracks will appear here");
+            ui_empty_state(
+                UiIcon::History, "No listening history",
+                jokes::pick("empty|history|" + std::to_string(ui_page_epoch()), "empty_history", jokes::kEmptyHistory)
+                    .c_str());
         else if (state.current_tab == Tab::Radio)
-            ui_empty_state(UiIcon::Radio, "Radio is quiet", "Start radio from any track");
+            ui_empty_state(
+                UiIcon::Radio, "Radio is quiet",
+                jokes::pick("empty|radio|" + std::to_string(ui_page_epoch()), "empty_radio", jokes::kEmptyRadio)
+                    .c_str());
         else
-            ui_empty_state(UiIcon::Album, "Nothing here",
-                           "Press / to search, P to start a party, or ? for shortcuts.");
+            ui_empty_state(
+                UiIcon::Album, "Nothing here",
+                jokes::pick("empty|generic|" + std::to_string(ui_page_epoch()), "empty_generic", jokes::kEmptyGeneric)
+                    .c_str());
         if (hero_tab)
             ImGui::PopStyleVar();
         ui_draw_scroll_edge_fades(state.settings.edge_fade_height);
@@ -2693,12 +2217,11 @@ static void draw_list_page(AppState &state, const AppLayout &layout, float width
         ui_selection_bar(state, *tracks, selection_context.c_str(), true, downloads, -1,
                          &pending_deletes);
 
-    const float art = ui_elem("list_thumb", 48.0f);
-    const float title_line = 24.0f * m.text_scale * 1.22f;
-    const float meta_line = 18.0f * m.text_scale * 1.24f;
-    const float row_h = std::max(art, title_line + m.space_1 + meta_line) +
-                        m.row_pad_y * 2.0f * ui_elem("list_row", 1.0f);
-    const float pitch = row_h + m.row_gap;
+    const UiTrackListMetrics lm = ui_track_list_metrics(ui_elem("list_thumb", 44.0f), false);
+    const float art = lm.art;
+    const float row_h = lm.row_h;
+    const float pitch = lm.pitch;
+    const bool has_album = tracks && ui_tracks_have_album(*tracks);
 
     std::string reveal_key;
     if (is_local_search_list(state))
@@ -2870,8 +2393,9 @@ static void draw_list_page(AppState &state, const AppLayout &layout, float width
             TrackRowOptions opt;
             opt.show_rank = true;
             opt.rank = i + 1;
+            opt.show_album = has_album;
             opt.show_duration = true;
-            opt.show_plays = home || liked || history || downloads;
+            opt.show_plays = !has_album && (home || liked || history || downloads);
             opt.show_delete = downloads;
             opt.art_size = art;
             double row_reveal = base_reveal;

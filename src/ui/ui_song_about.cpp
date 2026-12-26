@@ -270,7 +270,7 @@ void draw_cover(ImDrawList *dl, const std::string &url, ImVec2 pmin, ImVec2 pmax
                       rounding);
     if (url.empty())
         return;
-    const TextureInfo ti = texture_info(url);
+    const TextureInfo ti = texture_cover_info_hires(url);
     if (!ti.id)
         return;
     float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
@@ -1035,7 +1035,7 @@ void draw_song_about(AppState &state)
         ImGui::SetTooltip("Open artist");
     }
     ImGui::SetCursorScreenPos(ImVec2(text_x, ty));
-    ImGui::TextColored(ui_c().text_muted, "%s", view.track.artist.c_str());
+    ImGui::TextColored(ui_c().text_muted, "%s", ui_format_artists(view.track.artist).c_str());
     ImGui::PopFont();
     ty = ImGui::GetItemRectMax().y + m.space_2;
 

@@ -235,6 +235,7 @@ void save_settings(const Settings &settings)
         << "\"low_power\":" << (settings.low_power ? "true" : "false") << ","
         << "\"low_power_on_battery\":" << (settings.low_power_on_battery ? "true" : "false") << ","
         << "\"low_memory_mode\":" << (settings.low_memory_mode ? "true" : "false") << ","
+        << "\"texture_cache_mb\":" << std::max(16, std::min(512, settings.texture_cache_mb)) << ","
         << "\"python_backend\":" << (settings.python_backend_enabled ? "true" : "false") << ","
         << "\"glow_separators\":" << (settings.glow_separators ? "true" : "false") << ","
         << "\"glow_separator_strength\":" << settings.glow_separator_strength << ","
@@ -770,6 +771,11 @@ Settings load_settings()
             s.low_power_on_battery = get_bool("low_power_on_battery");
         if (json.find("\"low_memory_mode\"") != std::string::npos)
             s.low_memory_mode = get_bool("low_memory_mode");
+        if (json.find("\"texture_cache_mb\"") != std::string::npos)
+        {
+            const int mb = (int)std::lround(get_float("texture_cache_mb"));
+            s.texture_cache_mb = std::max(16, std::min(512, mb));
+        }
         if (json.find("\"python_backend\"") != std::string::npos)
             s.python_backend_enabled = get_bool("python_backend");
         if (json.find("\"glow_separators\"") != std::string::npos)
@@ -3696,18 +3702,18 @@ void draw_settings_panel(AppState &state)
 
     if (settings_toggle_row("##python_backend", "Python backend",
                             &state.settings.python_backend_enabled,
-                            "Keep the Python helper processes warm. They answer "
-                            "everything the native backend cannot, and stream resolving "
-                            "currently needs yt-dlp: a cold per-track start costs ~10 s, "
-                            "a warm worker resolves in the background so the next track "
-                            "is ready before it starts. Toggling restarts the backend."))
+                            "Keep the persistent Python helper processes warm for "
+                            "faster fallback and speculative prefetch. Off by default: "
+                            "native handles browse, streams, chapters and About; the few "
+                            "remaining commands use a one-off Python start. Toggling "
+                            "restarts the backend."))
     {
         save = true;
         state.backend_restart_requested = true;
     }
     if (!state.settings.python_backend_enabled)
-        settings_help("Native backend only. Uncached tracks fall back to a one-off "
-                      "Python start per song (~10 s) instead of a warm worker.");
+        settings_help("Native backend only. Unsupported commands and native "
+                      "failures use a disposable Python start instead of warm workers.");
     settings_gap();
 
     const char *browsers[] = {"firefox", "chromium", "chrome", "brave", "edge", "librewolf"};
@@ -4102,7 +4108,8 @@ void draw_settings_panel(AppState &state)
     {
         SettingsCard card("Library", "Caches, downloads and local data.", UiIcon::Download);
 
-    if (s_repair_running || download_metadata_repair_running())
+    if (s_repair_running || download_metadata_repair_running() ||
+        download_album_repair_running())
     {
         if (s_repair_running)
             ImGui::Text("Repairing %d / %d  ·  %d covers  ·  %d lyrics",
@@ -4115,12 +4122,19 @@ void draw_settings_panel(AppState &state)
             ImGui::Text("Repairing download metadata %d / %d  ·  %d updated", done, total,
                         updated);
         }
+        if (download_album_repair_running())
+        {
+            int done = 0, total = 0, updated = 0;
+            download_album_repair_progress(done, total, updated);
+            ImGui::Text("Repairing missing albums %d / %d  \xC2\xB7  %d found", done, total,
+                        updated);
+        }
     }
     else
     {
         if (ui_secondary_button("Repair cached songs", ImVec2(200.0f * m.layout_scale, m.button_h)))
         {
-            start_download_metadata_repair(state, true);
+            start_download_metadata_repair(state, true, true);
             std::vector<Track> snapshot = state.downloaded_tracks;
             if (snapshot.empty())
                 snapshot = get_cached_tracks();
@@ -4136,11 +4150,14 @@ void draw_settings_panel(AppState &state)
                 });
             }
         }
-        settings_help("Re-download missing album covers and lyrics, and repair downloaded artist/cover metadata.");
+        settings_help("Re-download missing album covers and lyrics, repair downloaded artist/cover metadata, and slowly look up missing albums (rate-limited).");
         if (s_repair_finished)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, ui_c().accent_text);
-            ImGui::Text("Last repair: %d covers, %d lyrics fetched.", s_repair_covers.load(), s_repair_lyrics.load());
+            int album_done = 0, album_total = 0, albums_found = 0;
+            download_album_repair_progress(album_done, album_total, albums_found);
+            ImGui::Text("Last repair: %d covers, %d lyrics, %d albums fetched.",
+                        s_repair_covers.load(), s_repair_lyrics.load(), albums_found);
             ImGui::PopStyleColor();
         }
     }
@@ -4287,6 +4304,26 @@ void draw_settings_panel(AppState &state)
                                 &state.settings.low_memory_mode,
                                 "Run one concurrent backend process instead of four. Saves a few hundred MB; background warmups and lyrics share the main channel. Takes effect after a restart."))
             save = true;
+
+        if (settings_slider_int_row(
+                "##texture_cache_mb", "Cover cache budget",
+                &state.settings.texture_cache_mb, 16, 512, "%d MB",
+                "Maximum GPU memory for decoded covers. Least-recently-used "
+                "covers are evicted after a frame when over budget; covers are "
+                "reloaded from disk when needed.",
+                [](int v) {
+                    const TextureCacheStats st = texture_cache_stats();
+                    char buf[96];
+                    std::snprintf(buf, sizeof(buf), "%d MB (used %.1f MB, %zu covers)",
+                                  v, (double)st.bytes / (1024.0 * 1024.0),
+                                  st.textures);
+                    return std::string(buf);
+                }))
+        {
+            texture_cache_set_budget_mb(state.settings.texture_cache_mb);
+            state.repaint_requested = true;
+            save = true;
+        }
 
         const char *state_label = power::low_power()
                                       ? (power::on_battery() ? "On (battery)" : "On")

@@ -1,4 +1,6 @@
 build/
+build-*/
+dist/
 build-asan/
 build-tsan/
 venv/

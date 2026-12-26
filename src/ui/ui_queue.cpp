@@ -10,6 +10,7 @@
 #include "tasks.h"
 #include "ytdlp.h"
 #include "writeback.h"
+#include "jokes.h"
 
 #include <algorithm>
 #include <cctype>
@@ -166,32 +167,6 @@ void resolve_queue_metadata(AppState &state)
     }
 }
 
-float queue_album_density(const std::vector<Track> &items)
-{
-    if (items.empty())
-        return 0.0f;
-    int with_album = 0;
-    for (const Track &t : items)
-    {
-        if (!t.album.empty())
-            ++with_album;
-    }
-    return (float)with_album / (float)items.size();
-}
-
-float queue_source_density(const std::vector<Track> &items)
-{
-    if (items.empty())
-        return 0.0f;
-    int with_source = 0;
-    for (const Track &t : items)
-    {
-        if (t.from_party || t.is_video)
-            ++with_source;
-    }
-    return (float)with_source / (float)items.size();
-}
-
 float queue_pill_width(const char *label, float height, const UiMetrics &m)
 {
     const float text_w =
@@ -201,94 +176,6 @@ float queue_pill_width(const char *label, float height, const UiMetrics &m)
     return 15.0f * m.layout_scale +
            (text_w > 0.0f ? 8.0f * m.layout_scale + text_w : 0.0f) +
            height * 0.9f;
-}
-
-float queue_icon_thickness(float icon_size)
-{
-    return std::clamp(icon_size * 0.096f, 1.3f, 2.0f);
-}
-
-struct QueueLayout
-{
-    bool compact = false;
-    bool context_is_source = false;
-    float full_w = 0.0f;
-    float row_pad_x = 0.0f;
-    float rank_w = 0.0f;
-    float art = 0.0f;
-    float text_gap = 0.0f;
-    float title_base = 0.0f;
-    float meta_base = 0.0f;
-    float title_line = 0.0f;
-    float meta_line = 0.0f;
-    float inner_gap = 0.0f;
-    float row_h = 0.0f;
-    float pitch = 0.0f;
-    float more_w = 0.0f;
-    float action_btn = 0.0f;
-    float action_gap = 0.0f;
-    float actions_w = 0.0f;
-    float dur_w = 0.0f;
-    float context_w = 0.0f;
-    float more_x = 0.0f;
-    float dur_right = 0.0f;
-    float dur_x = 0.0f;
-    float context_left = 0.0f;
-    float context_right = 0.0f;
-    float actions_left = 0.0f;
-    float actions_right = 0.0f;
-    float index_x = 0.0f;
-    float art_x = 0.0f;
-    float text_x = 0.0f;
-    float text_w = 1.0f;
-};
-
-QueueLayout compute_queue_layout(float full_w, bool compact, const UiMetrics &m,
-                                 bool show_context = true,
-                                 bool context_is_source = false)
-{
-    QueueLayout q;
-    q.compact = compact;
-    q.context_is_source = context_is_source;
-    q.full_w = std::max(1.0f, full_w);
-    q.row_pad_x = (compact ? 8.0f : 10.0f) * m.layout_scale;
-    q.rank_w = compact ? 0.0f : 28.0f * m.layout_scale;
-    q.art = compact ? ui_elem("list_thumb", 38.0f) : ui_elem("list_thumb", 44.0f);
-    q.text_gap = compact ? m.space_2 : m.space_3;
-    q.title_base = (compact ? 20.0f : 22.0f) * ui_elem_mult("list_title");
-    q.meta_base = (compact ? 15.0f : 16.5f) * ui_elem_mult("list_meta");
-    q.title_line = q.title_base * m.text_scale * 1.22f;
-    q.meta_line = q.meta_base * m.text_scale * 1.24f;
-    q.inner_gap = m.space_1;
-    const float pad_y = ui_elem("list_row", compact ? 5.0f : 7.0f);
-    q.row_h = std::max(q.art, q.title_line + q.inner_gap + q.meta_line) + pad_y * 2.0f;
-    q.pitch = q.row_h + m.row_gap;
-    q.more_w = (compact ? 30.0f : 32.0f) * m.layout_scale;
-    q.action_btn = (compact ? 28.0f : 30.0f) * m.layout_scale;
-    q.action_gap = 2.0f * m.layout_scale;
-    q.actions_w = q.action_btn * 3.0f + q.action_gap * 2.0f;
-    q.dur_w = (compact ? 46.0f : 56.0f) * m.layout_scale;
-    q.context_w = (show_context && !compact &&
-                   q.full_w >= 620.0f * m.layout_scale)
-                      ? std::clamp(q.full_w * 0.19f, 140.0f * m.layout_scale,
-                                   240.0f * m.layout_scale)
-                      : 0.0f;
-    q.more_x = q.full_w - q.row_pad_x - q.more_w;
-    q.dur_right = q.more_x - m.space_2;
-    q.dur_x = q.dur_right - q.dur_w;
-    q.context_right = q.dur_x - m.space_3;
-    q.context_left = q.context_w > 0.0f ? q.context_right - q.context_w : q.context_right;
-    q.actions_right = q.context_w > 0.0f ? q.context_right : q.dur_right;
-    q.actions_left = q.actions_right - q.actions_w;
-    q.index_x = q.row_pad_x + q.rank_w * 0.5f;
-    q.art_x = q.row_pad_x + q.rank_w;
-    q.text_x = q.art_x + q.art + q.text_gap;
-    const float right =
-        q.context_w > 0.0f
-            ? q.context_left - m.space_3
-            : std::min(q.dur_x, q.actions_left) - m.space_2;
-    q.text_w = std::max(1.0f, right - q.text_x);
-    return q;
 }
 
 void draw_queue_now_playing(AppState &state, MpvPlayer &player, float width, bool compact,
@@ -313,7 +200,8 @@ void draw_queue_now_playing(AppState &state, MpvPlayer &player, float width, boo
     ImFont *medium = g_ui_fonts.medium;
     ImFont *body = g_ui_fonts.body;
     const std::string title_str = track.title.empty() ? "Unknown Title" : track.title;
-    const std::string artist_str = track.artist.empty() ? "Unknown Artist" : track.artist;
+    const std::string artist_str = track.artist.empty() ? "Unknown Artist"
+                                                          : ui_format_artists(track.artist);
     const bool unknown_artist = track.artist.empty() || track.artist == "Unknown Artist";
 
     const ImVec2 origin = ImGui::GetCursorScreenPos();
@@ -445,7 +333,9 @@ void draw_queue_empty(AppState &state, float avail, bool compact, const UiMetric
                 ui_with_alpha(ui_text_u32(), 0.88f), title.c_str());
 
     const float sub_fs = (compact ? 13.0f : 14.0f) * m.text_scale;
-    const std::string sub = "Tracks you add will play next";
+    const std::string sub =
+        jokes::pick("empty|queue|" + std::to_string(ui_page_epoch()),
+                    "empty_queue", jokes::kEmptyQueue);
     const ImVec2 ss = g_ui_fonts.body->CalcTextSizeA(sub_fs, FLT_MAX, 0.0f, sub.c_str());
     const float sub_y = title_y + ts.y + m.space_1;
     dl->AddText(g_ui_fonts.body, sub_fs, ImVec2(cx - ss.x * 0.5f, sub_y),
@@ -464,40 +354,6 @@ void draw_queue_empty(AppState &state, float avail, bool compact, const UiMetric
             ui_activate_tab(state, Tab::Radio);
     }
     (void)origin;
-}
-
-void draw_queue_column_labels(float avail, const QueueLayout &ql, const UiMetrics &m,
-                              const char *context_label)
-{
-    const float h = 18.0f * m.layout_scale;
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImDrawList *dl = ImGui::GetWindowDrawList();
-    const float fs = 12.0f * m.text_scale;
-    ImFont *font = g_ui_fonts.medium;
-    const ImU32 col = ui_with_alpha(ui_text_dim_u32(), 0.95f);
-    auto label_left = [&](const char *text, float x) {
-        const ImVec2 sz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, text);
-        dl->AddText(font, fs, ImVec2(origin.x + x, origin.y + (h - sz.y) * 0.5f),
-                    col, text);
-    };
-    auto label_right = [&](const char *text, float x) {
-        const ImVec2 sz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, text);
-        dl->AddText(font, fs, ImVec2(origin.x + x - sz.x, origin.y + (h - sz.y) * 0.5f),
-                    col, text);
-    };
-    {
-        const char *text = "#";
-        const ImVec2 sz = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, text);
-        dl->AddText(font, fs,
-                    ImVec2(origin.x + ql.index_x - sz.x * 0.5f,
-                           origin.y + (h - sz.y) * 0.5f),
-                    col, text);
-    }
-    label_left("TRACK", ql.text_x);
-    if (ql.context_w > 0.0f && context_label && context_label[0])
-        label_left(context_label, ql.context_left);
-    label_right("TIME", ql.dur_right);
-    ImGui::Dummy(ImVec2(avail, h + m.space_1));
 }
 
 } // namespace
@@ -698,41 +554,67 @@ void draw_queue_panel(AppState &state, MpvPlayer &player, bool compact)
         return;
     }
 
-    // ---- NEXT UP label and subtle column headers ---------------------------------
+    // ---- NEXT UP label and shared column headers ---------------------------
     {
         const ImVec2 pos = ImGui::GetCursorScreenPos();
         const float fs = 12.5f * m.text_scale;
         const ImVec2 ts =
             g_ui_fonts.medium->CalcTextSizeA(fs, FLT_MAX, 0.0f, "NEXT UP");
-        ImGui::GetWindowDrawList()->AddText(
-            g_ui_fonts.medium, fs, pos,
-            ui_with_alpha(ui_text_dim_u32(), 0.96f), "NEXT UP");
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        dl->AddText(g_ui_fonts.medium, fs, pos,
+                    ui_with_alpha(ui_text_dim_u32(), 0.96f), "NEXT UP");
+        if (!compact)
+        {
+            const std::string queue_tagline = jokes::pick(
+                "page|queue|" + std::to_string(ui_page_epoch()), "page_queue",
+                jokes::kQueueTaglines);
+            const float tag_x = pos.x + ts.x + m.space_3;
+            const std::string tag_draw = ui_ellipsize(
+                g_ui_fonts.body, 12.5f, queue_tagline,
+                std::max(40.0f, pos.x + avail - tag_x));
+            const ImVec2 tag_sz = g_ui_fonts.body->CalcTextSizeA(
+                fs, FLT_MAX, 0.0f, tag_draw.c_str());
+            dl->AddText(g_ui_fonts.body, fs,
+                        ImVec2(tag_x, pos.y + (ts.y - tag_sz.y) * 0.5f),
+                        ui_with_alpha(ui_text_muted_u32(), 0.80f),
+                        tag_draw.c_str());
+        }
         ImGui::Dummy(ImVec2(avail, ts.y + m.space_2));
     }
 
-    // The ALBUM column is only useful when enough queued rows actually carry
-    // album metadata. Otherwise hide it and return the width to TRACK, or
-    // repurpose it as SOURCE when party/video provenance is populated.
-    const bool show_album_column =
-        !compact && queue_album_density(items) >= 0.20f;
-    const bool show_source_column =
-        !compact && !show_album_column && queue_source_density(items) >= 0.20f;
-    const bool show_context_column = show_album_column || show_source_column;
-    const char *context_label =
-        show_album_column ? "ALBUM" : (show_source_column ? "SOURCE" : nullptr);
+    // Show ALBUM whenever the queue has album metadata; fall back to SOURCE
+    // for party/video provenance when albums are unavailable.
+    const bool has_album_meta = ui_tracks_have_album(items);
+    const bool show_album_column = !compact && has_album_meta;
+    bool show_source_column = false;
+    if (!compact && !show_album_column && !items.empty())
+    {
+        int with_source = 0;
+        for (const Track &t : items)
+            if (t.from_party || t.is_video)
+                ++with_source;
+        show_source_column =
+            (float)with_source / (float)items.size() >= 0.20f;
+    }
 
-    const QueueLayout ql = compute_queue_layout(avail, compact, m,
-                                                show_context_column,
-                                                show_source_column);
+    const float art_size = compact ? 0.0f : ui_elem("list_thumb", 44.0f);
+    const UiTrackListMetrics lm = ui_track_list_metrics(art_size, compact);
+    const float pitch = lm.pitch;
+    TrackRowOptions header_opt;
+    header_opt.show_rank = !compact;
+    header_opt.show_duration = true;
+    header_opt.show_album = show_album_column;
+    header_opt.show_source = show_source_column;
+    header_opt.source_context = true;
     if (!compact)
-        draw_queue_column_labels(avail, ql, m, context_label);
+        ui_track_row_header(header_opt, art_size, false);
 
     const double reveal_start =
         ui_anim_track_list_reveal("queue", items, (uint64_t)(uintptr_t)&state.play_queue);
     const float start_y = ImGui::GetCursorPosY();
-    auto kbd_list = ui_kbd::list_begin("queue", count, ql.pitch, 1);
+    auto kbd_list = ui_kbd::list_begin("queue", count, pitch, 1);
     ImGuiListClipper clipper;
-    clipper.Begin(count, ql.pitch);
+    clipper.Begin(count, pitch);
     ui_kbd::list_include(clipper);
 
     int pending_move_from = -1;
@@ -742,472 +624,62 @@ void draw_queue_panel(AppState &state, MpvPlayer &player, bool compact)
 
     while (clipper.Step())
     {
-        ImGui::SetCursorPosY(start_y + clipper.DisplayStart * ql.pitch);
+        ImGui::SetCursorPosY(start_y + clipper.DisplayStart * pitch);
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
         {
             const Track &track = items[(size_t)i];
             const bool unresolved_track = is_unresolved_raw_track(track);
-            const ImVec2 row_origin = ImGui::GetCursorScreenPos();
-            const float row_x = row_origin.x;
-            const float row_y = row_origin.y;
-
-            float appear = 1.0f;
-            if (ui_animations_enabled() && reveal_start > 0.0)
+            TrackRowOptions opt;
+            opt.show_rank = !compact;
+            opt.rank = i + 1;
+            opt.show_duration = true;
+            opt.show_album = show_album_column;
+            opt.show_source = show_source_column;
+            opt.source_context = true;
+            opt.compact = compact;
+            opt.art_size = art_size;
+            opt.reveal_start = reveal_start;
+            opt.reveal_index = std::max(0, i - clipper.DisplayStart);
+            opt.quick_actions = TrackQuickActions::Queue;
+            opt.queue_play = true;
+            opt.play_index = i;
+            opt.art_click_plays = true;
+            opt.art_click_toggle_current = false;
+            opt.mark_current = false;
+            opt.draggable = true;
+            opt.drag_type = "P100_QUEUE";
+            if (unresolved_track)
             {
-                const float dur = std::max(0.001f, ui_anim_duration(0.22f));
-                const int stag = std::max(0, i - clipper.DisplayStart);
-                const float delay =
-                    ui_anim_delay(0.018f * (float)std::min(stag, 16));
-                const float t = std::clamp(
-                    (float)((ImGui::GetTime() - reveal_start - delay) / dur),
-                    0.0f, 1.0f);
-                appear = ui_anim_ease_out(t);
-                if (t < 1.0f)
-                    ui_anim_request();
+                opt.title_override = "Loading metadata\xE2\x80\xA6";
+                opt.secondary = "YouTube video";
+                opt.title_muted = true;
             }
-            const float slide = (1.0f - appear) * ui_anim_offset(ui_px(6.0f));
-            const float draw_y = row_y + slide;
-
-            const float art_x = row_x + ql.art_x;
-            const float art_y = draw_y + (ql.row_h - ql.art) * 0.5f;
-            const ImVec2 amin(art_x, art_y);
-            const ImVec2 amax(art_x + ql.art, art_y + ql.art);
-            const float text_x = row_x + ql.text_x;
-            const float text_w = ql.text_w;
-            const float more_x = row_x + ql.more_x;
-            const float more_y = draw_y + (ql.row_h - ql.more_w) * 0.5f;
-            const float action_y = draw_y + (ql.row_h - ql.action_btn) * 0.5f;
-            const float actions_left_x = row_x + ql.actions_left;
-            const float actions_right_x = row_x + ql.actions_right;
-            const float dur_right_x = row_x + ql.dur_right;
-            const float context_left_x = row_x + ql.context_left;
-            const float context_right_x = row_x + ql.context_right;
-
-            ui_kbd::SuspendItems suspend_items;
-            ImGui::PushID(i);
-            const ImVec2 row_min(row_x, draw_y);
-            const ImVec2 row_max(row_x + ql.full_w, draw_y + ql.row_h);
-            ui_kbd::hint_row(i, row_min, row_max);
-
-            // Row hit target. Allow overlap so the fixed '...' slot and hover
-            // action buttons can receive their own clicks without shifting.
-            ImGui::SetCursorScreenPos(ImVec2(row_x, row_y));
-            ImGui::SetNextItemAllowOverlap();
-            ImGui::InvisibleButton("##queue_row", ImVec2(ql.full_w, ql.row_h),
-                                   ImGuiButtonFlags_MouseButtonLeft |
-                                       ImGuiButtonFlags_MouseButtonRight);
-            const ImGuiID row_id = ImGui::GetItemID();
-            const bool row_hovered = ImGui::IsItemHovered();
-            const bool row_left_raw = ImGui::IsItemClicked(ImGuiMouseButton_Left);
-            const bool row_right_raw = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
-            const bool row_double_raw = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
-
-            bool drop_received = false;
-            int drag_from = -1;
-            int drop_to = -1;
-            if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
+            TrackRowResult row = ui_track_row(state, track, i, opt);
+            if (row.queue_move_top && i > 0)
             {
-                ImGui::SetDragDropPayload("P100_QUEUE", &i, sizeof(int));
-                ImGui::TextUnformatted(unresolved_track
-                                           ? "Loading metadata\xE2\x80\xA6"
-                                           : (track.title.empty()
-                                                  ? "Unknown Title"
-                                                  : track.title.c_str()));
-                ImGui::EndDragDropSource();
+                pending_move_from = i;
+                pending_move_to = 0;
             }
-            if (ImGui::BeginDragDropTarget())
-            {
-                if (const ImGuiPayload *payload =
-                        ImGui::AcceptDragDropPayload("P100_QUEUE"))
-                {
-                    drop_received = true;
-                    drag_from = *(const int *)payload->Data;
-                    drop_to = i;
-                }
-                ImGui::EndDragDropTarget();
-            }
-
-            // Fixed '...' slot.
-            ImGui::SetCursorScreenPos(ImVec2(more_x, more_y));
-            ImGui::PushID(900);
-            ImGui::InvisibleButton("##queue_more", ImVec2(ql.more_w, ql.more_w));
-            const bool more_hov = ImGui::IsItemHovered();
-            const bool more_clicked = ImGui::IsItemClicked();
-            ImGui::PopID();
-            if (more_hov)
-            {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                ImGui::SetTooltip("More");
-            }
-
-            const ImVec2 mouse = ImGui::GetIO().MousePos;
-            const bool window_hovered = ImGui::IsWindowHovered();
-            const bool actions_area_hovered =
-                window_hovered && mouse.x >= actions_left_x &&
-                mouse.x <= actions_right_x && mouse.y >= action_y &&
-                mouse.y <= action_y + ql.action_btn && ql.actions_w > 0.0f;
-            const bool hovered = row_hovered || actions_area_hovered || more_hov;
-            const bool keyboard_focused = ui_kbd::row_focused(i);
-            const float hover_t = ui_pill_hover_value(row_id, hovered || keyboard_focused);
-            const float vis_hover = hover_t * appear;
-
-            if ((hovered || keyboard_focused) && !track.id.empty())
-            {
-                if (state.hovered_track_id != track.id)
-                {
-                    state.hovered_track_id = track.id;
-                    state.hovered_track_since = ImGui::GetTime();
-                }
-                state.hovered_track_frame = ImGui::GetFrameCount();
-            }
-            else if (!hovered && !keyboard_focused && state.hovered_track_id == track.id)
-            {
-                state.hovered_track_id.clear();
-            }
-
-            bool action_created = false;
-            bool action_hov[3] = {false, false, false};
-            int action_clicked = -1;
-            if (vis_hover > 0.005f || actions_area_hovered)
-            {
-                action_created = true;
-                for (int a = 0; a < 3; ++a)
-                {
-                    ImGui::SetCursorScreenPos(
-                        ImVec2(actions_left_x + (float)a * (ql.action_btn + ql.action_gap),
-                               action_y));
-                    ImGui::PushID(100 + a);
-                    ImGui::InvisibleButton("##queue_action",
-                                           ImVec2(ql.action_btn, ql.action_btn));
-                    action_hov[a] = ImGui::IsItemHovered();
-                    if (ImGui::IsItemClicked())
-                        action_clicked = a;
-                    ImGui::PopID();
-                    if (action_hov[a])
-                    {
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                        if (a == 0)
-                            ImGui::SetTooltip("Like");
-                        else if (a == 1)
-                            ImGui::SetTooltip("Play next");
-                        else
-                            ImGui::SetTooltip("Remove from queue");
-                    }
-                }
-            }
-
-            if (unresolved_track && row_hovered && !actions_area_hovered && !more_hov)
-                ImGui::SetTooltip("YouTube ID: %s", track.id.c_str());
-
-            bool widget_click_captured = more_clicked || action_clicked >= 0;
-            const bool art_clicked =
-                row_left_raw &&
-                mouse.x >= amin.x && mouse.x <= amax.x &&
-                mouse.y >= amin.y && mouse.y <= amax.y;
-
-            // Apply click actions after recording raw row interactions.
-            if (action_clicked == 0)
-                toggle_like(state, track);
-            else if (action_clicked == 1)
-            {
-                if (i > 0)
-                {
-                    pending_move_from = i;
-                    pending_move_to = 0;
-                }
-            }
-            else if (action_clicked == 2)
+            if (row.queue_remove || row.delete_action)
             {
                 pending_remove = i;
                 pending_remove_title = track.title;
             }
-
-            if (drop_received)
+            if (row.drop_received && row.drag_from >= 0 && row.drag_from < count &&
+                row.drop_to >= 0 && row.drop_to < count)
             {
-                pending_move_from = drag_from;
-                pending_move_to = drop_to;
+                pending_move_from = row.drag_from;
+                pending_move_to = row.drop_to;
             }
-            if (row_left_raw && !widget_click_captured)
-                ui_kbd::row_clicked(i);
-
-            const bool row_activated = ui_kbd::row_activated(i);
-            const bool touch_play = row_left_raw && !widget_click_captured &&
-                                    ui_touch_tap_recent() && !art_clicked;
-            const bool should_play =
-                action_clicked < 0 && pending_remove != i &&
-                (art_clicked || touch_play ||
-                 (row_double_raw && hovered && !widget_click_captured) ||
-                 (row_activated && !widget_click_captured));
-            if (should_play && !drop_received && pending_remove != i)
-                state.queue_play_index = i;
-
-            const ui_kbd::Action nav_action = ui_kbd::row_action(i);
-            if (nav_action != ui_kbd::Action::None)
+            if (row.move_by != 0)
             {
-                switch (nav_action)
+                const int to = i + row.move_by;
+                if (to >= 0 && to < count)
                 {
-                case ui_kbd::Action::Like:
-                    toggle_like(state, track);
-                    break;
-                case ui_kbd::Action::Delete:
-                    pending_remove = i;
-                    pending_remove_title = track.title;
-                    break;
-                case ui_kbd::Action::MoveUp:
-                    if (i > 0)
-                    {
-                        pending_move_from = i;
-                        pending_move_to = i - 1;
-                    }
-                    break;
-                case ui_kbd::Action::MoveDown:
-                    if (i + 1 < count)
-                    {
-                        pending_move_from = i;
-                        pending_move_to = i + 1;
-                    }
-                    break;
-                default:
-                    break;
+                    pending_move_from = i;
+                    pending_move_to = to;
                 }
             }
-
-            const bool open_menu =
-                more_clicked || (row_right_raw && hovered && !actions_area_hovered &&
-                                 !more_hov) ||
-                ui_kbd::row_menu_requested(i);
-            if (open_menu)
-                ImGui::OpenPopup("TrackContextMenu");
-
-            ImDrawList *dl = ImGui::GetWindowDrawList();
-            if (keyboard_focused)
-                ui_kbd::draw_ring(row_min, row_max, m.radius_sm);
-            if (vis_hover > 0.001f)
-                dl->AddRectFilled(row_min, row_max,
-                                  ui_accent_u32(0.070f * vis_hover * appear),
-                                  m.radius_sm);
-
-            // Index / drag grip.
-            if (ql.rank_w > 0.0f)
-            {
-                const float idx_alpha =
-                    appear * (1.0f - std::clamp(vis_hover, 0.0f, 1.0f));
-                if (idx_alpha > 0.01f)
-                {
-                    char idx[16];
-                    std::snprintf(idx, sizeof(idx), "%d", i + 1);
-                    const float fs = 14.5f * m.text_scale;
-                    const ImVec2 isz = g_ui_fonts.medium->CalcTextSizeA(
-                        fs, FLT_MAX, 0.0f, idx);
-                    dl->AddText(g_ui_fonts.medium, fs,
-                                ImVec2(row_x + ql.index_x - isz.x * 0.5f,
-                                       draw_y + (ql.row_h - isz.y) * 0.5f),
-                                ui_with_alpha(ui_text_muted_u32(), idx_alpha), idx);
-                }
-                const float grip_a = appear * std::clamp(vis_hover, 0.0f, 1.0f);
-                if (grip_a > 0.01f)
-                {
-                    const float dot_r = 1.25f * m.layout_scale;
-                    const float gx = row_x + ql.index_x;
-                    const float gy = draw_y + ql.row_h * 0.5f;
-                    const float step = 5.0f * m.layout_scale;
-                    for (int gyi = -1; gyi <= 1; ++gyi)
-                        for (int gxi = 0; gxi < 2; ++gxi)
-                        {
-                            const ImVec2 dp(gx + ((float)gxi - 0.5f) * step * 1.3f,
-                                            gy + (float)gyi * step);
-                            dl->AddCircleFilled(dp, dot_r,
-                                                ui_with_alpha(ui_text_dim_u32(), grip_a),
-                                                12);
-                        }
-                }
-            }
-
-            // Thumbnail + hover Play overlay.
-            std::string thumb = track.thumbnail_url;
-            if (thumb.empty() && !track.id.empty() && track.id.rfind("local:", 0) != 0)
-                thumb = "https://img.youtube.com/vi/" + track.id + "/hqdefault.jpg";
-            ui_draw_cover(dl, thumb, amin, amax, m.radius_sm, appear, UiIcon::Album,
-                          "queue_row", false, false);
-            if (vis_hover > 0.001f)
-            {
-                dl->AddRectFilled(amin, amax,
-                                  IM_COL32(0, 0, 0, (int)(112.0f * vis_hover)), m.radius_sm);
-                const ImVec2 pc((amin.x + amax.x) * 0.5f, (amin.y + amax.y) * 0.5f);
-                const float badge_r = ql.art * 0.28f;
-                dl->AddCircleFilled(pc, badge_r,
-                                    ui_accent_u32(0.95f * vis_hover), 24);
-                const float icon_s = ql.art * 0.26f;
-                ui_draw_icon(dl, UiIcon::Play,
-                             ImVec2(pc.x + 1.0f * m.layout_scale, pc.y), icon_s,
-                             ui_with_alpha(ui_col(ui_c().on_accent), vis_hover),
-                             queue_icon_thickness(icon_s));
-            }
-
-            // Title + artist.
-            std::string title_str;
-            std::string artist_str;
-            bool unknown_artist = false;
-            if (unresolved_track)
-            {
-                title_str = "Loading metadata\xE2\x80\xA6";
-                artist_str = "YouTube video";
-                unknown_artist = true;
-            }
-            else
-            {
-                title_str = track.title.empty() ? "Unknown Title" : track.title;
-                artist_str = track.artist.empty() ? "Unknown Artist" : track.artist;
-                unknown_artist = track.artist.empty() || track.artist == "Unknown" ||
-                                 track.artist == "Unknown Artist";
-                if (track.is_video)
-                    artist_str = "Video  \xC2\xB7  " + artist_str;
-            }
-            const std::string title_draw =
-                ui_ellipsize(g_ui_fonts.medium, ql.title_base, title_str, text_w);
-            const std::string artist_draw =
-                ui_ellipsize(g_ui_fonts.body, ql.meta_base, artist_str, text_w);
-            const float title_fs = ql.title_base * m.text_scale;
-            const float meta_fs = ql.meta_base * m.text_scale;
-            const float block_h = ql.title_line + ql.inner_gap + ql.meta_line;
-            const float ty = draw_y + (ql.row_h - block_h) * 0.5f;
-            dl->PushClipRect(ImVec2(text_x - 2.0f, draw_y),
-                             ImVec2(text_x + text_w + 2.0f, draw_y + ql.row_h), true);
-            dl->AddText(g_ui_fonts.medium, title_fs, ImVec2(text_x, ty),
-                        unresolved_track
-                            ? ui_with_alpha(ui_text_muted_u32(), 0.90f * appear)
-                            : ui_with_alpha(ui_text_u32(), appear),
-                        title_draw.c_str());
-            dl->AddText(g_ui_fonts.body, meta_fs,
-                        ImVec2(text_x, ty + ql.title_line + ql.inner_gap),
-                        ui_with_alpha(unknown_artist ? ui_text_muted_u32() : ui_text_dim_u32(),
-                                      unknown_artist ? 0.84f * appear : appear),
-                        artist_draw.c_str());
-            dl->PopClipRect();
-
-            // Optional album/source column (full-page only), which fades out
-            // as the hover actions appear in the same fixed slot.
-            if (ql.context_w > 0.0f)
-            {
-                std::string ctx_text;
-                if (ql.context_is_source)
-                {
-                    if (track.from_party)
-                        ctx_text = track.requested_by.empty()
-                                       ? "Party request"
-                                       : "Party request  \xC2\xB7  " +
-                                             track.requested_by;
-                    else if (track.is_video)
-                        ctx_text = "Video";
-                    else if (!track.album.empty())
-                        ctx_text = track.album;
-                    else
-                        ctx_text = "\xE2\x80\x94";
-                }
-                else if (track.from_party)
-                    ctx_text = track.requested_by.empty()
-                                   ? "Party request"
-                                   : "Party request  \xC2\xB7  " + track.requested_by;
-                else if (!track.album.empty())
-                    ctx_text = track.album;
-                else if (track.is_video)
-                    ctx_text = "Video";
-                else
-                    ctx_text = "\xE2\x80\x94";
-                const std::string ctx_draw = ui_ellipsize(
-                    g_ui_fonts.body, ql.meta_base, ctx_text, ql.context_w);
-                const float ctx_alpha =
-                    appear * (1.0f - std::clamp(vis_hover, 0.0f, 1.0f));
-                if (ctx_alpha > 0.01f)
-                {
-                    const ImVec2 csz = g_ui_fonts.body->CalcTextSizeA(
-                        meta_fs, FLT_MAX, 0.0f, ctx_draw.c_str());
-                    dl->PushClipRect(ImVec2(context_left_x - 2.0f, draw_y),
-                                     ImVec2(context_right_x + 2.0f, draw_y + ql.row_h),
-                                     true);
-                    dl->AddText(g_ui_fonts.body, meta_fs,
-                                ImVec2(context_left_x,
-                                       draw_y + (ql.row_h - csz.y) * 0.5f),
-                                ui_with_alpha(ui_text_muted_u32(), ctx_alpha * 0.92f),
-                                ctx_draw.c_str());
-                    dl->PopClipRect();
-                }
-            }
-
-            // Fixed-width duration. In the compact panel it makes room for
-            // the hover actions by fading out; full-page keeps it anchored.
-            if (track.duration_sec > 0)
-            {
-                const std::string dur = ui_format_duration(track.duration_sec);
-                const float dur_alpha =
-                    appear * (compact ? (1.0f - std::clamp(vis_hover, 0.0f, 1.0f))
-                                      : 1.0f);
-                if (dur_alpha > 0.01f)
-                {
-                    const ImVec2 dsz = g_ui_fonts.body->CalcTextSizeA(
-                        meta_fs, FLT_MAX, 0.0f, dur.c_str());
-                    dl->AddText(g_ui_fonts.body, meta_fs,
-                                ImVec2(dur_right_x - dsz.x,
-                                       draw_y + (ql.row_h - dsz.y) * 0.5f),
-                                ui_with_alpha(ui_text_dim_u32(), dur_alpha * 0.92f),
-                                dur.c_str());
-                }
-            }
-
-            // Hover action buttons: Heart, Move to top, Remove.
-            const float qa = appear * std::clamp(vis_hover, 0.0f, 1.0f);
-            if (action_created && qa > 0.001f)
-            {
-                const bool liked = is_track_liked(state, track.id);
-                const UiIcon icons[3] = {UiIcon::Heart, UiIcon::MoveTop, UiIcon::Close};
-                for (int a = 0; a < 3; ++a)
-                {
-                    const ImVec2 bmin(actions_left_x +
-                                          (float)a * (ql.action_btn + ql.action_gap),
-                                      action_y);
-                    const ImVec2 bmax(bmin.x + ql.action_btn,
-                                      bmin.y + ql.action_btn);
-                    const bool active = a == 0 && liked;
-                    if (active)
-                        dl->AddRectFilled(bmin, bmax, ui_accent_u32(0.95f * qa),
-                                          m.radius_sm);
-                    else if (action_hov[a])
-                        dl->AddRectFilled(bmin, bmax, ui_accent_u32(0.10f * qa),
-                                          m.radius_sm);
-                    const ImU32 col =
-                        active
-                            ? ui_with_alpha(ui_col(ui_c().on_accent), qa)
-                            : ui_with_alpha(action_hov[a] ? ui_text_u32()
-                                                           : ui_text_dim_u32(),
-                                            qa);
-                    const float icon_s = ql.action_btn * 0.52f;
-                    ui_draw_icon(dl, icons[a],
-                                 ImVec2((bmin.x + bmax.x) * 0.5f,
-                                        (bmin.y + bmax.y) * 0.5f),
-                                 icon_s, col, queue_icon_thickness(icon_s));
-                }
-            }
-
-            // Fixed '...' slot (anchored at all times).
-            if (more_hov)
-                dl->AddRectFilled(ImVec2(more_x, more_y),
-                                  ImVec2(more_x + ql.more_w, more_y + ql.more_w),
-                                  ui_accent_u32(0.10f * appear), m.radius_sm);
-            {
-                const float icon_s = ql.more_w * 0.52f;
-                ui_draw_icon(dl, UiIcon::More,
-                             ImVec2(more_x + ql.more_w * 0.5f,
-                                    more_y + ql.more_w * 0.5f),
-                             icon_s,
-                             ui_with_alpha(more_hov ? ui_text_u32() : ui_text_muted_u32(),
-                                           appear),
-                             queue_icon_thickness(icon_s));
-            }
-
-            ui_track_context_menu(state, track, false, false, nullptr, nullptr, nullptr);
-            ImGui::PopID();
-            ImGui::SetCursorScreenPos(
-                ImVec2(row_origin.x, row_y + ql.pitch));
         }
     }
 
@@ -1233,7 +705,7 @@ void draw_queue_panel(AppState &state, MpvPlayer &player, bool compact)
     const bool fade_enabled = state.settings.edge_fade_height > 0.5f;
     const float fade_h =
         fade_enabled
-            ? std::min(std::clamp(ql.row_h * 0.72f, 32.0f * m.layout_scale,
+            ? std::min(std::clamp(lm.row_h * 0.72f, 32.0f * m.layout_scale,
                                   44.0f * m.layout_scale),
                        ImGui::GetWindowSize().y * 0.14f)
             : 0.0f;

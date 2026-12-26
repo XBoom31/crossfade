@@ -135,6 +135,26 @@ void shutdown()
     }
 }
 
+std::vector<Snapshot> active_snapshot()
+{
+    std::lock_guard<std::mutex> lock(g_mu);
+    std::vector<Snapshot> out;
+    out.reserve(g_active);
+    for (const auto &e : g_workers)
+    {
+        if (!e.record || !e.record->active)
+            continue;
+        Snapshot s;
+        s.id = e.record->id;
+        s.name = e.record->name;
+        s.active = true;
+        s.start_ms = e.record->start_ms;
+        s.duration_ms = 0.0;
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
 std::vector<Snapshot> snapshot()
 {
     std::lock_guard<std::mutex> lock(g_mu);

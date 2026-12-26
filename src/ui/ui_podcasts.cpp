@@ -10,6 +10,7 @@
 #include "persist_util.h"
 #include "library.h"
 #include "ui_notify.h"
+#include "jokes.h"
 
 #include "imgui.h"
 
@@ -562,14 +563,25 @@ void draw_podcasts_panel(AppState &state)
         ImGui::Dummy(ImVec2(0.0f, m.space_2));
         if (state.podcast_search_loading)
         {
-            ImGui::TextColored(ui_c().text_muted, "Searching YouTube Music podcasts...");
+            ImGui::TextColored(
+                ui_c().text_muted, "%s",
+                jokes::pick("searching|podcasts_text|" +
+                                std::string(state.search_buffer) + "|" +
+                                std::to_string(ui_page_epoch()),
+                            "searching", jokes::kSearchingLines)
+                    .c_str());
             ui_anim_request();
             return;
         }
         if (!results || results->empty())
         {
-            ui_empty_state(UiIcon::Podcast, "No podcasts found",
-                           "Try a different show name or host.");
+            ui_empty_state(
+                UiIcon::Podcast, "No podcasts found",
+                jokes::pick("empty|podcast_search|" +
+                                std::string(state.search_buffer) + "|" +
+                                std::to_string(ui_page_epoch()),
+                            "empty_podcasts", jokes::kEmptyPodcasts)
+                    .c_str());
             return;
         }
         podcast_grid(state, *results, "search_", s_search_start + 0.10, now);
@@ -662,13 +674,23 @@ void draw_podcasts_panel(AppState &state)
                           (std::to_string(count) + (count == 1 ? " episode" : " episodes")).c_str());
         if (state.podcast_details_loading)
         {
-            ImGui::TextColored(ui_c().text_muted, "Loading episodes...");
+            ImGui::TextColored(
+                ui_c().text_muted, "%s",
+                jokes::pick("loading|podcast_episodes|" + show.browse_id +
+                                "|" + std::to_string(ui_page_epoch()),
+                            "loading", jokes::kLoadingLines)
+                    .c_str());
             ui_anim_request();
             return;
         }
         if (!episodes || episodes->empty())
         {
-            ui_empty_state(UiIcon::Podcast, "No episodes", "This show has no playable episodes.");
+            ui_empty_state(
+                UiIcon::Podcast, "No episodes",
+                jokes::pick("empty|podcast_episodes|" + show.browse_id +
+                                "|" + std::to_string(ui_page_epoch()),
+                            "empty_episodes", jokes::kEmptyEpisodes)
+                    .c_str());
             return;
         }
         const uint64_t token = (uint64_t)std::hash<std::string>{}(show.browse_id);
@@ -724,10 +746,11 @@ void draw_podcasts_panel(AppState &state)
         {"Search podcasts", UiIcon::Search, true, true, ""},
         {"Refresh", UiIcon::Refresh, false, !state.podcast_library_loading, ""},
     };
-    const int clicked = podcast_hero(state, "Podcasts",
-                                     "Shows, episodes and saved listens from YouTube Music",
-                                     "YOUR LIBRARY", featured, UiIcon::Podcast, chips, actions,
-                                     s_start, now);
+    const int clicked = podcast_hero(
+        state, "Podcasts",
+        jokes::pick("page|podcasts_hero|" + std::to_string(ui_page_epoch()),
+                    "page_podcasts", jokes::kPodcastsTaglines),
+        "YOUR LIBRARY", featured, UiIcon::Podcast, chips, actions, s_start, now);
     if (clicked == 0)
         state.focus_search_requested = true;
     else if (clicked == 1)
@@ -744,7 +767,12 @@ void draw_podcasts_panel(AppState &state)
     ui_section_header("Your shows", shows_meta.c_str());
     if (state.podcast_library_loading && shows.empty())
     {
-        ImGui::TextColored(ui_c().text_muted, "Loading your podcast library...");
+        ImGui::TextColored(
+            ui_c().text_muted, "%s",
+            jokes::pick("loading|podcast_library|" +
+                                std::to_string(ui_page_epoch()),
+                            "loading", jokes::kLoadingLines)
+                .c_str());
         ui_anim_request();
     }
     else if (shows.empty())
@@ -761,8 +789,12 @@ void draw_podcasts_panel(AppState &state)
             }
         }
         else
-            ImGui::TextColored(ui_c().text_muted,
-                               "No saved shows yet. Search above for a podcast, open it and press Save show.");
+            ImGui::TextColored(
+                ui_c().text_muted, "%s",
+                jokes::pick("empty|podcast_library|" +
+                                std::to_string(ui_page_epoch()),
+                            "empty_podcast_shows", jokes::kEmptyPodcastShows)
+                    .c_str());
     }
     else
     {

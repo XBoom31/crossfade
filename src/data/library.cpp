@@ -1159,6 +1159,19 @@ std::vector<PodcastShow> load_saved_podcasts()
     return out;
 }
 
+void update_track(const Track &t)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mu);
+    if (!g_db || t.id.empty())
+        return;
+    if (!begin_tx())
+        return;
+    if (upsert_track(t))
+        commit_tx();
+    else
+        exec_locked("ROLLBACK");
+}
+
 void save_downloads(const std::vector<Track> &tracks)
 {
     std::lock_guard<std::recursive_mutex> lock(g_mu);

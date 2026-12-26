@@ -85,6 +85,8 @@ public:
     double cached_time_pos() const { return c_time_pos.load(std::memory_order_relaxed); }
     double cached_duration() const { return c_duration.load(std::memory_order_relaxed); }
     double cached_volume() const { return c_volume.load(std::memory_order_relaxed); }
+    // On-demand demuxer/back-cache byte estimate for diagnostics.
+    size_t cache_bytes() const;
     // Copy of the cached buffered ranges and chapter markers. Cheap (small
     // vectors) and safe to call from the UI thread.
     PlaybackTimeline playback_timeline() const;

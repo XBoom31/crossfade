@@ -254,7 +254,7 @@ const std::vector<TunableDef> &build_defs()
 
         // ---- Thumbnails ----------------------------------------------
         TUNE_I("thumbs.max_dim", "Thumbnails", "Decode size",
-               "Longest decoded thumbnail side, pixels.", 512, 64, 2048),
+               "Longest decoded thumbnail side, pixels.", 256, 64, 2048),
         TUNE_I("thumbs.pool", "Thumbnails", "Decode threads",
                "Thumbnail decode workers.", 3, 1, 16),
         TUNE_I("thumbs.queue", "Thumbnails", "Queued jobs",

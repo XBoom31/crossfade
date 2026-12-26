@@ -11,6 +11,8 @@
 #include "texture.h"
 #include "power.h"
 #include "shortcuts.h"
+#include "studio_project.h"
+#include "jokes.h"
 
 #include <algorithm>
 #include <chrono>
@@ -72,14 +74,6 @@ static bool draw_progress_bar(const char *id, float *value01, float width, float
             ImGui::SetTooltip("%s", label.c_str());
     }
     return changed;
-}
-
-static std::string fmt_time(int secs)
-{
-    if (secs < 0)
-        secs = 0;
-    int m = secs / 60, s = secs % 60;
-    return std::to_string(m) + ":" + (s < 10 ? "0" : "") + std::to_string(s);
 }
 
 static void draw_round_control(AppState &state, const char *id, UiIcon icon, float size,
@@ -584,13 +578,6 @@ void draw_bottom_bar(AppState &state, MpvPlayer &player)
     if (ImGui::IsItemClicked() && !state.current_track_id.empty())
         ui_toggle_immersive_lyrics(state);
 
-    // Subtle album-tinted micro-bloom behind the mini cover art
-    if (!s_cur_thumb.empty())
-    {
-        const ImVec2 mc((art_min.x + art_max.x) * 0.5f, (art_min.y + art_max.y) * 0.5f);
-        dl->AddCircleFilled(mc, art * 0.72f, ui_accent_u32(cover_hovered ? 0.16f : 0.09f), 28);
-    }
-
     const float art_r = std::max(m.radius_sm, 8.0f * m.layout_scale);
     auto draw_cover = [&](const std::string &url, float alpha, float y_offset)
     {
@@ -691,7 +678,18 @@ void draw_bottom_bar(AppState &state, MpvPlayer &player)
     const bool show_heart = info_w - heart_size - m.space_2 >= 110.0f;
     const float text_limit = std::max(0.0f, info_w - (show_heart ? heart_size + m.space_2 : 0.0f));
     std::string title_draw = ui_ellipsize(g_ui_fonts.medium, title_base, title, text_limit);
-    std::string artist_draw = ui_ellipsize(g_ui_fonts.body, artist_base, s_cur_artist, text_limit);
+    std::string artist_display = ui_format_artists(s_cur_artist);
+    const bool idle_state = title == "Nothing playing" && artist_display.empty();
+    static bool s_prev_idle_state = false;
+    static uint64_t s_idle_epoch = 0;
+    if (idle_state && !s_prev_idle_state)
+        ++s_idle_epoch;
+    s_prev_idle_state = idle_state;
+    if (idle_state)
+        artist_display = jokes::pick(
+            "idle|bottom|" + std::to_string(s_idle_epoch), "idle_player",
+            jokes::kIdlePlayerLines);
+    std::string artist_draw = ui_ellipsize(g_ui_fonts.body, artist_base, artist_display, text_limit);
     const float title_w = ui_measure_width(g_ui_fonts.medium, title_base, title_draw);
     const float artist_w = ui_measure_width(g_ui_fonts.body, artist_base, artist_draw);
     const float text_w = std::max(title_w, artist_w);
@@ -705,7 +703,9 @@ void draw_bottom_bar(AppState &state, MpvPlayer &player)
             std::string old_title = ui_ellipsize(g_ui_fonts.medium, title_base,
                                                  s_old_title.empty() ? "Unknown Title" : s_old_title,
                                                  text_limit);
-            std::string old_artist = ui_ellipsize(g_ui_fonts.body, artist_base, s_old_artist, text_limit);
+            std::string old_artist =
+                ui_ellipsize(g_ui_fonts.body, artist_base, ui_format_artists(s_old_artist),
+                             text_limit);
             dl->AddText(g_ui_fonts.medium, title_base * m.text_scale,
                         ImVec2(info_x, wp.y + text_y + old_dy),
                         ui_with_alpha(ui_text_u32(), out_t), old_title.c_str());
@@ -921,7 +921,7 @@ void draw_bottom_bar(AppState &state, MpvPlayer &player)
 
     dl->AddText(g_ui_fonts.body, 15.0f * m.text_scale,
                 ImVec2(center_x, wp.y + seek_y + (seek_h - 15.0f * m.text_scale * 1.2f) * 0.5f),
-                ui_text_muted_u32(), fmt_time((int)current).c_str());
+                ui_text_muted_u32(), studio_format_clock((double)current).c_str());
     ImGui::SetCursorScreenPos(ImVec2(center_x + time_w + m.space_2, wp.y + seek_y));
     // Touchscreens: the in-bar seek slider is direct manipulation too. The
     // value follows the finger; draw_progress_bar commits the seek only when
@@ -1012,7 +1012,7 @@ void draw_bottom_bar(AppState &state, MpvPlayer &player)
     }
     dl->AddText(g_ui_fonts.body, 15.0f * m.text_scale,
                 ImVec2(center_x + center_w - time_w, wp.y + seek_y + (seek_h - 15.0f * m.text_scale * 1.2f) * 0.5f),
-                ui_text_muted_u32(), have_duration ? fmt_time((int)duration).c_str() : "--:--");
+                ui_text_muted_u32(), have_duration ? studio_format_clock((double)duration).c_str() : "--:--");
 
     const bool lyrics_setting = state.settings.lyrics_panel_open;
     const bool lyrics_open = lyrics_setting && l.lyrics_open;

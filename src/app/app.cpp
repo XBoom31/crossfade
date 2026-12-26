@@ -1,4 +1,4 @@
-#include "tasks.h"
+﻿#include "tasks.h"
 #include "shortcuts.h"
 #include "tunables.h"
 #include "bans.h"
@@ -21,6 +21,7 @@
 #include <string>
 #include <sstream>
 #include <cstdlib>
+#include <cstring>
 #include <cctype>
 #include <ctime>
 #include <csignal>
@@ -29,6 +30,7 @@
 #include <signal.h>
 #endif
 #include <filesystem>
+#include <fstream>
 #include <chrono>
 #include <algorithm>
 #include <random>
@@ -51,11 +53,14 @@
 #include "updater.h"
 #include "library.h"
 #include "diagnostics.h"
+#include "frame_profile.h"
 #include "writeback.h"
 #include "discord_rpc.h"
 #include "power.h"
 #include "app_internal.h"
+#include "atomic_file.h"
 #include "auto_sync.h"
+#include "studio_project.h"
 #include "warm_start.h"
 #include "data_transfer.h"
 #include "session.h"
@@ -69,6 +74,7 @@
 #include "notifications.h"
 #include <SDL_syswm.h>
 #include <windows.h>
+#include <tlhelp32.h>
 #include <dwmapi.h>
 #include <uxtheme.h>
 // Resource ids from win32/crossfade.rc (the app icon variants).
@@ -648,6 +654,257 @@ static std::string app_context_summary()
     return out.str();
 }
 
+// ---- Frame profiler context (built only for a slow frame) ----------------
+static int process_thread_count()
+{
+#ifdef P100_WINDOWS
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return -1;
+    const DWORD pid = GetCurrentProcessId();
+    int count = 0;
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    if (Thread32First(snap, &te))
+    {
+        do
+        {
+            if (te.th32OwnerProcessID == pid)
+                ++count;
+        } while (Thread32Next(snap, &te));
+    }
+    CloseHandle(snap);
+    return count;
+#else
+    std::ifstream in("/proc/self/status");
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.rfind("Threads:", 0) == 0)
+            return std::atoi(line.c_str() + 8);
+    }
+    return -1;
+#endif
+}
+
+static size_t g_imgui_vtx_peak = 0;
+static size_t g_imgui_idx_peak = 0;
+
+static std::string app_memory_summary()
+{
+    auto mb = [](size_t bytes) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+        return std::string(buf);
+    };
+    std::ostringstream out;
+    const TextureCacheStats ts = texture_cache_stats();
+    out << "texture_cache: " << ts.textures << " textures, " << mb(ts.bytes)
+        << " / budget " << ts.budget_mb << " MB"
+        << " | colors=" << ts.colors << " palettes=" << ts.palettes
+        << " loading=" << ts.loading << " queued=" << ts.queued
+        << " failed=" << ts.failed << "\n";
+
+    const BackdropMemoryStats bs = ui_backdrop_memory_stats();
+    out << "backdrop_cache: hero=" << bs.hero_textures << " (" << mb(bs.hero_bytes)
+        << "), immersive=" << bs.immersive_textures << " (" << mb(bs.immersive_bytes)
+        << "), popup=" << bs.popup_textures << " (" << mb(bs.popup_bytes)
+        << "), blur_graveyard=" << bs.graveyard_textures << "\n";
+
+    out << "mpv_cache: main="
+        << (g_player ? mb(g_player->cache_bytes()) : std::string("n/a"))
+        << ", fade=" << (g_fade_player ? mb(g_fade_player->cache_bytes()) : std::string("n/a"))
+        << "\n";
+
+    if (ImGui::GetCurrentContext())
+    {
+        ImGuiIO &io = ImGui::GetIO();
+        if (io.Fonts && io.Fonts->TexData)
+        {
+            const ImTextureData &td = *io.Fonts->TexData;
+            const size_t atlas_bytes =
+                (size_t)std::max(0, td.Width) * (size_t)std::max(0, td.Height) *
+                (size_t)std::max(0, td.BytesPerPixel);
+            out << "imgui: font_atlas=" << td.Width << "x" << td.Height << " "
+                << mb(atlas_bytes) << " | draw_buffer_peak vtx="
+                << mb(g_imgui_vtx_peak * sizeof(ImDrawVert)) << " idx="
+                << mb(g_imgui_idx_peak * sizeof(ImDrawIdx)) << "\n";
+        }
+        else
+        {
+            out << "imgui: font_atlas=(build pending)\n";
+        }
+    }
+
+    out << "data: recommendations="
+        << (g_state.recommendations ? g_state.recommendations->size() : 0)
+        << " liked=" << g_state.liked_tracks.size()
+        << " downloads=" << g_state.downloaded_tracks.size()
+        << " history=" << g_state.playback_history.size()
+        << " play_log=" << g_state.play_log.size()
+        << " play_counts=" << g_state.play_counts.size()
+        << " playlists=" << g_state.playlists.size()
+        << " queue=" << g_state.play_queue.size()
+        << " queue_cycle=" << g_state.queue_cycle.size()
+        << " youtube_playlists=" << g_state.youtube_playlists.size() << "\n";
+    return out.str();
+}
+
+static float frame_elapsed_ms(const std::chrono::steady_clock::time_point &a,
+                              const std::chrono::steady_clock::time_point &b)
+{
+    return (float)std::chrono::duration<double, std::milli>(b - a).count();
+}
+
+#ifdef P100_WINDOWS
+// Windows' default 15.6 ms timer granularity rounds 16 ms waits into ~27-31
+// ms sleeps on some systems (SDL_WaitEventTimeout uses a waitable timer /
+// Sleep); that produced periodic 44 ms frame intervals during 60 FPS
+// animation. Request 1 ms resolution for the lifetime of the event loop.
+// Resolved dynamically so winmm does not need to be added to the link line.
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+typedef UINT(WINAPI *TimePeriodFn)(UINT);
+static HMODULE g_timer_winmm = nullptr;
+static TimePeriodFn g_time_begin_period = nullptr;
+static TimePeriodFn g_time_end_period = nullptr;
+static bool g_timer_period_active = false;
+static HANDLE g_wait_timer = nullptr;
+
+static void enable_high_res_timer()
+{
+    if (!g_wait_timer)
+    {
+        g_wait_timer = CreateWaitableTimerExW(nullptr, nullptr,
+                                             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                             TIMER_ALL_ACCESS);
+        if (!g_wait_timer)
+            g_wait_timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    }
+    if (g_timer_period_active)
+        return;
+    if (!g_timer_winmm)
+        g_timer_winmm = LoadLibraryW(L"winmm.dll");
+    if (!g_timer_winmm)
+        return;
+    if (!g_time_begin_period)
+        g_time_begin_period =
+            (TimePeriodFn)(void *)GetProcAddress(g_timer_winmm, "timeBeginPeriod");
+    if (!g_time_end_period)
+        g_time_end_period =
+            (TimePeriodFn)(void *)GetProcAddress(g_timer_winmm, "timeEndPeriod");
+    if (g_time_begin_period && g_time_begin_period(1) == 0)
+        g_timer_period_active = true;
+}
+
+static void disable_high_res_timer()
+{
+    if (g_timer_period_active && g_time_end_period)
+        g_time_end_period(1);
+    g_timer_period_active = false;
+    if (g_wait_timer)
+    {
+        CloseHandle(g_wait_timer);
+        g_wait_timer = nullptr;
+    }
+}
+
+static bool high_res_timer_active()
+{
+    return g_timer_period_active;
+}
+
+static void sleep_until_precise(const std::chrono::steady_clock::time_point &deadline)
+{
+    if (g_wait_timer)
+    {
+        const auto remain = deadline - std::chrono::steady_clock::now();
+        if (remain <= std::chrono::steady_clock::duration::zero())
+            return;
+        const auto ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(remain).count();
+        const LONGLONG due_100ns =
+            -(LONGLONG)std::max<long long>(1, (ns + 99) / 100);
+        LARGE_INTEGER due{};
+        due.QuadPart = due_100ns;
+        if (SetWaitableTimer(g_wait_timer, &due, 0, nullptr, nullptr, FALSE))
+        {
+            WaitForSingleObject(g_wait_timer, INFINITE);
+            return;
+        }
+    }
+    std::this_thread::sleep_until(deadline);
+}
+#else
+static void enable_high_res_timer() {}
+static void disable_high_res_timer() {}
+static bool high_res_timer_active() { return false; }
+static void sleep_until_precise(
+    const std::chrono::steady_clock::time_point &deadline)
+{
+    std::this_thread::sleep_until(deadline);
+}
+#endif
+
+// Short active-frame waits use a poll + precise wait instead of
+// SDL_WaitEventTimeout. On Windows SDL's millisecond event wait was measured
+// doubling 14-15 ms timeouts into ~28 ms inside the full app, stretching
+// 60 FPS frames to 44 ms even though render work was only ~2 ms. Sleeping on
+// a high-resolution waitable timer until the exact steady-clock deadline keeps
+// 60/120/144 Hz pacing intact; long/idle waits still use SDL's event wait so
+// input wakes the loop immediately.
+static bool wait_event_until(SDL_Event *event,
+                             const std::chrono::steady_clock::time_point &deadline)
+{
+    for (;;)
+    {
+        if (SDL_PollEvent(event))
+            return true;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+            return false;
+        sleep_until_precise(deadline);
+    }
+}
+
+static std::string build_frame_stall_context(const frame_profile::Sample &s)
+{
+    std::ostringstream out;
+    out << "stall_context: iter=" << s.iteration
+        << " time_ms=" << s.time_ms << "\n";
+    out << app_context_summary();
+
+    const auto now_ms = (double)std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count() /
+                        1000.0;
+    const auto active = tasks::active_snapshot();
+    out << "threads: tracked_active_workers=" << active.size()
+        << " tasks_active_counter=" << tasks::active_count()
+        << " tasks_total=" << tasks::total_count() << "\n";
+    for (const auto &w : active)
+    {
+        const double elapsed = std::max(0.0, now_ms - w.start_ms);
+        out << "  worker #" << w.id << " " << w.name << " elapsed=" << (long long)elapsed
+            << "ms\n";
+    }
+    out << "backend:\n" << backend_diagnostics();
+    out << "runtime: autosync_busy=" << (autosync::is_busy() ? 1 : 0)
+        << " backend_running=" << (backend_running() ? 1 : 0)
+        << " backend_guest=" << (backend_is_guest() ? 1 : 0)
+        << " loading=" << (g_state.loading.load() ? 1 : 0)
+        << " search_worker=" << (g_state.search_worker_active.load() ? 1 : 0)
+        << " auth_login=" << (g_state.auth_login_running.load() ? 1 : 0)
+        << " video_loading=" << (g_state.video_loading.load() ? 1 : 0)
+        << " pending_textures=" << (has_pending_textures() ? 1 : 0)
+        << " bg_downloads=" << g_bg_download_count.load()
+        << " cover_sweep=" << (g_cover_sweep_running.load() ? 1 : 0)
+        << " play_queue=" << g_state.play_queue.size()
+        << " download_batch=" << g_state.download_batch.size() << "\n";
+    return out.str();
+}
+
 // Fast frame budget (ms) while animating, handling input or showing video.
 // The user's max_refresh_hz setting caps it; 0 follows the current display's
 // refresh rate. Playback and idle budgets are separate and unaffected.
@@ -672,10 +929,10 @@ static int display_refresh_hz(const Settings &settings, SDL_Window *window)
     return cached_hz;
 }
 
-static long long active_frame_ms(const Settings &settings, SDL_Window *window)
+static double active_frame_ms(const Settings &settings, SDL_Window *window)
 {
     const int hz = std::max(30, std::min(240, display_refresh_hz(settings, window)));
-    return std::max<long long>(4, 1000 / hz);
+    return 1000.0 / (double)hz;
 }
 
 // ----------------------------------------------------------------------
@@ -939,6 +1196,7 @@ int app_run(int argc, char **argv)
     diagnostics::start_boot_clock();
     // ---- Load settings (needed to know whether single-instance is enabled) ----
     g_state.settings = load_settings();
+    texture_cache_set_budget_mb(g_state.settings.texture_cache_mb);
     set_lyrics_translation_language(g_state.settings.lyrics_translation_language);
     bans_load();
 
@@ -963,6 +1221,7 @@ int app_run(int argc, char **argv)
     diagnostics::set_history_enabled(g_state.settings.diagnostics_history);
     tasks::set_history_enabled(g_state.settings.diagnostics_history);
     diagnostics::set_context_provider([]() { return app_context_summary(); });
+    diagnostics::set_memory_provider([]() { return app_memory_summary(); });
     diagnostics::mark("settings");
 
     DLOG("boot: app_run at %lld", DNOW());
@@ -1392,14 +1651,14 @@ int app_run(int argc, char **argv)
     { handle_player_event(event, mpris.get()); };
     g_player->set_event_callback(g_main_event_cb);
 
-    // ---- Ultra‑low‑power main loop ----
+    // ---- Ultraâ€‘lowâ€‘power main loop ----
     // The render rate is capped per activity level instead of tracking the
     // input clock:
-    //   * scroll easing / loading spinner → 60 FPS (visible motion)
-    //   * steady playback                 → ~10 FPS (only the seek bar
+    //   * scroll easing / loading spinner â†’ 60 FPS (visible motion)
+    //   * steady playback                 â†’ ~10 FPS (only the seek bar
     //     moves, a fraction of a pixel per frame -- 10 FPS is visually
     //     identical to 60 for that and costs ~6x less CPU)
-    //   * fully idle                      → repaint only when a real event
+    //   * fully idle                      â†’ repaint only when a real event
     //     arrives, a thumbnail lands, or background data is published (a
     //     ~1 s periodic tick is the safety net for anything unflagged, and
     //     it keeps MPRIS / media-key commands from lagging more than a
@@ -1501,7 +1760,48 @@ int app_run(int argc, char **argv)
 
     diagnostics::mark("loop");
     diagnostics::start_watchdog();
+    enable_high_res_timer();
     DLOG("boot: loop at %lld", DNOW());
+
+    // Optional frame/stall profiler. Disabled by default: the loop only checks
+    // a local bool and performs no timestamps, allocations or locks until
+    // P100_FRAME_TRACE is set (P100_FRAME_SPIKE_MS tunes the threshold,
+    // P100_FRAME_LOG logs slow frames to the diagnostics ring).
+    frame_profile::Profiler frame_profiler;
+    const char *frame_trace_env = std::getenv("P100_FRAME_TRACE");
+    const bool frame_trace =
+        frame_trace_env && *frame_trace_env && std::strcmp(frame_trace_env, "0") != 0;
+    const char *frame_log_env = std::getenv("P100_FRAME_LOG");
+    const bool frame_log =
+        frame_log_env && *frame_log_env && std::strcmp(frame_log_env, "0") != 0;
+    double frame_spike_ms = 34.0;
+    if (const char *v = std::getenv("P100_FRAME_SPIKE_MS"))
+    {
+        if (*v)
+        {
+            char *end = nullptr;
+            const double parsed = std::strtod(v, &end);
+            if (end && end != v && parsed >= 1.0 && parsed <= 5000.0)
+                frame_spike_ms = parsed;
+        }
+    }
+    if (frame_trace)
+    {
+        frame_profiler.enable(frame_spike_ms);
+        diagnostics::set_frame_profile_provider([&frame_profiler]() {
+            return frame_profiler.report() +
+                   "\nos_timer_1ms=" + std::string(high_res_timer_active() ? "on" : "off") +
+                   "\nos_process_threads_at_report=" + std::to_string(process_thread_count()) +
+                   "\n";
+        });
+        DLOG("frame trace enabled threshold=%.1f ms", frame_spike_ms);
+    }
+    std::chrono::steady_clock::time_point frame_last_render_tp{};
+    bool frame_have_last_render = false;
+    std::chrono::steady_clock::time_point frame_prev_end_tp{};
+    bool frame_have_prev_end = false;
+    double frame_last_context_ms = -1e9;
+
     while (running && !g_quit_requested && !g_state.quit_requested.load())
     {
         // Tell the hang watchdog this thread is alive. If the loop stops
@@ -1520,6 +1820,130 @@ int app_run(int argc, char **argv)
                 hide_window();
             continue;
         }
+
+        // Frame profiler timestamps. When frame_trace is false every ternary
+        // takes the cheap empty time_point branch; no extra clock calls are
+        // made. `now` is the loop-start time; pacing anchors the next deadline
+        // to this instant, not to when the wait happened to return.
+        auto now = std::chrono::steady_clock::now();
+        const auto frame_start_tp = now;
+        const auto frame_t0 = frame_trace ? frame_start_tp
+                                          : std::chrono::steady_clock::time_point{};
+        std::chrono::steady_clock::time_point frame_t_wait0{};
+        std::chrono::steady_clock::time_point frame_t_wait1{};
+        std::chrono::steady_clock::time_point frame_t_event{};
+        std::chrono::steady_clock::time_point frame_t_house_end{};
+        std::chrono::steady_clock::time_point frame_t_render_start{};
+        std::chrono::steady_clock::time_point frame_t_swap0{};
+        float frame_render_ms = 0.0f;
+        float frame_ui_ms = 0.0f;
+        float frame_texture_ms = 0.0f;
+        float frame_video_ms = 0.0f;
+        float frame_gl_ms = 0.0f;
+        float frame_swap_ms = 0.0f;
+        float frame_pre_poll_ms = 0.0f;
+        float frame_newframe_ms = 0.0f;
+        float frame_backdrop_ms = 0.0f;
+        float frame_widgets_ms = 0.0f;
+        float frame_poll_ms = 0.0f;
+        float frame_wait_requested_ms = 0.0f;
+        uint32_t frame_event_type = 0;
+        std::chrono::steady_clock::time_point frame_t_after_newframe{};
+        std::chrono::steady_clock::time_point frame_t_after_backdrop{};
+        auto finish_frame =
+            [&](bool rendered, const std::chrono::steady_clock::time_point &end_tp,
+                float budget_ms) {
+                if (!frame_trace)
+                    return;
+                frame_profile::Sample sample;
+                sample.iteration = frame_profiler.iterations() + 1;
+                sample.time_ms = (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     frame_t0.time_since_epoch())
+                                     .count();
+                sample.total_ms = frame_elapsed_ms(frame_t0, end_tp);
+                sample.wait_ms = frame_elapsed_ms(frame_t_wait0, frame_t_wait1);
+                sample.wait_requested_ms = frame_wait_requested_ms;
+                sample.event_type = frame_event_type;
+                sample.pre_ms = frame_elapsed_ms(frame_t0, frame_t_wait0);
+                sample.event_ms = frame_elapsed_ms(frame_t_wait1, frame_t_event);
+                sample.housekeeping_ms = frame_elapsed_ms(frame_t_event, frame_t_house_end);
+                sample.render_ms = frame_render_ms;
+                sample.work_ms = std::max(0.0f, sample.total_ms - sample.wait_ms);
+                sample.ui_ms = frame_ui_ms;
+                sample.texture_ms = frame_texture_ms;
+                sample.video_ms = frame_video_ms;
+                sample.gl_draw_ms = frame_gl_ms;
+                sample.swap_ms = frame_swap_ms;
+                sample.pre_poll_ms = frame_pre_poll_ms;
+                sample.newframe_ms = frame_newframe_ms;
+                sample.backdrop_ms = frame_backdrop_ms;
+                sample.widgets_ms = frame_widgets_ms;
+                sample.poll_ms = frame_poll_ms;
+                sample.interval_ms = 0.0f;
+                if (frame_have_prev_end)
+                    sample.loop_gap_ms = frame_elapsed_ms(frame_prev_end_tp, frame_t0);
+                frame_prev_end_tp = end_tp;
+                frame_have_prev_end = true;
+                sample.budget_ms = budget_ms;
+                sample.rendered = rendered ? 1 : 0;
+                if (rendered)
+                {
+                    if (frame_have_last_render)
+                        sample.interval_ms = frame_elapsed_ms(frame_last_render_tp, frame_t0);
+                    frame_last_render_tp = frame_t0;
+                    frame_have_last_render = true;
+                }
+                uint8_t flags = rendered ? frame_profile::FlagRendered : 0;
+                if (g_window_hidden)
+                    flags |= frame_profile::FlagHidden;
+                if (g_state.playing.load())
+                    flags |= frame_profile::FlagPlaying;
+                if (power::low_power())
+                    flags |= frame_profile::FlagLowPower;
+                if (autosync::is_busy())
+                    flags |= frame_profile::FlagAutosync;
+                if (g_state.video_active || g_state.video_loading.load())
+                    flags |= frame_profile::FlagVideo;
+                sample.flags = flags;
+
+                const bool slow_work = sample.work_ms >= (float)frame_spike_ms;
+                const bool active_cadence = sample.budget_ms > 0.0f &&
+                                            sample.budget_ms <= 250.0f;
+                const bool slow_interval =
+                    sample.rendered && active_cadence &&
+                    sample.interval_ms >=
+                        std::max((float)frame_spike_ms, sample.budget_ms * 1.5f);
+                std::string ctx;
+                const double now_ms =
+                    (double)std::chrono::duration_cast<std::chrono::microseconds>(
+                        end_tp.time_since_epoch())
+                        .count() /
+                    1000.0;
+                // Context formatting/locking must not itself become a stall
+                // source during a slow burst; capture at most one every
+                // 250 ms and let the newest spike reuse it.
+                if ((slow_work || slow_interval) &&
+                    now_ms - frame_last_context_ms >= 250.0)
+                {
+                    ctx = build_frame_stall_context(sample);
+                    frame_last_context_ms = now_ms;
+                }
+                if (frame_profiler.record(sample, ctx.empty() ? nullptr : ctx.c_str()) &&
+                    frame_log)
+                {
+                    diagnostics::logf(
+                        "frame",
+                        "slow iter=%llu work=%.1f render=%.1f wait=%.1f interval=%.1f "
+                        "budget=%.1f pre=%.1f event=%.1f house=%.1f ui=%.1f tex=%.1f "
+                        "video=%.1f gl=%.1f swap=%.1f ms",
+                        (unsigned long long)sample.iteration, sample.work_ms,
+                        sample.render_ms, sample.wait_ms, sample.interval_ms,
+                        sample.budget_ms, sample.pre_ms, sample.event_ms,
+                        sample.housekeeping_ms, sample.ui_ms, sample.texture_ms,
+                        sample.video_ms, sample.gl_draw_ms, sample.swap_ms);
+                }
+            };
+
         // Report a backend startup failure once we know it; the UI is already
         // up at this point, so this only updates the banner/toast.
         if (!backend_boot_reported && backend_boot_state.load(std::memory_order_acquire) != 0)
@@ -1592,7 +2016,6 @@ int app_run(int argc, char **argv)
         // Both *is_*_animating() consume their counter, so each must be
         // queried exactly once per iteration -- call them unconditionally
         // (|| would short-circuit and skip the second one's reset).
-        auto now = std::chrono::steady_clock::now();
 
         // Roll the accent colour over at local midnight without a restart,
         // and reload immediately when the settings app signals SIGUSR1. The
@@ -1615,7 +2038,15 @@ int app_run(int argc, char **argv)
 
         bool lyrics_animating = is_lyrics_animating();
         bool ui_animating = is_ui_animating();
-        autosync::poll(g_state);
+        if (frame_trace)
+        {
+            const auto t_poll0 = std::chrono::steady_clock::now();
+            autosync::poll(g_state);
+            frame_pre_poll_ms =
+                frame_elapsed_ms(t_poll0, std::chrono::steady_clock::now());
+        }
+        else
+            autosync::poll(g_state);
         // Toast motion at full rate; expiry wake-ups are handled separately
         // via ui_notify_needs_frame() in the repaint check below.
         bool notify_animating = ui_notify_animating();
@@ -1627,7 +2058,21 @@ int app_run(int argc, char **argv)
         bool recently_active =
             (now - last_activity_time) < std::chrono::milliseconds(tunable_int("ui.activity_grace_ms"));
 
-        long long interval_ms = tunable_int("ui.frame_idle_ms");
+        // Studio wants full smooth 60 FPS / monitor vsync while it is visible
+        // and playing, recently interacted with, its waveform is settling, or
+        // a Studio modal is open. When Studio is closed (or paused and fully
+        // idle) this is false and the normal low-power pacing below returns.
+        const bool studio_open = g_state.current_tab == Tab::Studio;
+        const bool studio_recent_input =
+            studio_open && (now - last_activity_time) < std::chrono::milliseconds(500);
+        const bool audio_playing =
+            g_state.playing || g_cf.pending.load() || g_cf.active.load();
+        const bool studio_smooth = studio_should_render_smooth(
+            studio_open, audio_playing, studio_recent_input,
+            studio_open && studio_ui_waveform_settling(),
+            studio_open && studio_modal_is_open());
+
+        double interval_ms = (double)tunable_int("ui.frame_idle_ms");
         // Video needs a frame every vblank (mpv's update callback also wakes
         // the loop, but this keeps the cadence honest while the surface shows
         // moving pictures).
@@ -1638,37 +2083,64 @@ int app_run(int argc, char **argv)
         const bool video_frame = (g_state.video_active && g_state.playing) || video_animating ||
                                  g_state.video_loading.load() ||
                                  g_state.video_page_alpha > 0.001f;
-        if (animating || g_state.loading || recently_active ||
+        if (studio_smooth)
+            interval_ms = active_frame_ms(g_state.settings, window);
+        else if (animating || g_state.loading ||
+            (studio_open ? studio_recent_input : recently_active) ||
             g_cf.pending.load() || g_cf.active.load() || video_frame ||
             g_state.auth_login_running.load())
-            interval_ms = low_power ? tunable_int("ui.frame_lp_active_ms")
+            interval_ms = low_power ? (double)tunable_int("ui.frame_lp_active_ms")
                                     : active_frame_ms(g_state.settings, window);
         else if (g_state.playing)
-            interval_ms = low_power ? tunable_int("ui.frame_lp_playback_ms")
-                                    : tunable_int("ui.frame_playback_ms");
+            interval_ms = low_power ? (double)tunable_int("ui.frame_lp_playback_ms")
+                                    : (double)tunable_int("ui.frame_playback_ms");
         else if (low_power)
-            interval_ms = tunable_int("ui.frame_lp_idle_ms");
+            interval_ms = (double)tunable_int("ui.frame_lp_idle_ms");
         // While the helper runs, poll progress at least a few times per second
         // without overriding the active cadence or forcing 60 FPS on its own.
         if (auto_sync_busy)
-            interval_ms = std::min<long long>(interval_ms, 120);
+            interval_ms = std::min<double>(interval_ms, 120.0);
         // Developer overlays are opt-in; while open they refresh live at 10 Hz
         // and while closed they have no effect on wakeups or rendering.
         if (g_state.show_automix_inspector || g_state.show_autosync_inspector)
-            interval_ms = std::min<long long>(interval_ms, 100);
+            interval_ms = std::min<double>(interval_ms, 100.0);
 
-        interval_ms = std::min<long long>(interval_ms,
-                                          tunable_int("ui.frame_safety_ms"));
+        interval_ms = std::min<double>(interval_ms,
+                                       (double)tunable_int("ui.frame_safety_ms"));
+        const auto interval_duration =
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                std::chrono::duration<double, std::milli>(interval_ms));
         // Wake at the earlier of the scheduled frame and one current
         // interval from now, so a state change (play started while idle,
         // animated scroll finished) never sleeps past the next deadline.
-        auto deadline = std::min(next_frame, now + std::chrono::milliseconds(interval_ms));
-        long long wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
-        if (wait_ms < 0)
-            wait_ms = 0;
+        auto deadline = std::min(next_frame, now + interval_duration);
+        const auto remaining = deadline - now;
+        const bool short_wait = remaining <= std::chrono::milliseconds(34);
+        long long wait_ms = 0;
+        if (!short_wait && remaining > std::chrono::steady_clock::duration::zero())
+            wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::ceil<std::chrono::milliseconds>(remaining))
+                          .count();
 
         SDL_Event event;
-        bool have_event = SDL_WaitEventTimeout(&event, (Uint32)wait_ms);
+        if (frame_trace)
+        {
+            frame_wait_requested_ms =
+                short_wait
+                    ? (float)std::chrono::duration<double, std::milli>(
+                          std::max(remaining, std::chrono::steady_clock::duration::zero()))
+                          .count()
+                    : (float)wait_ms;
+            frame_t_wait0 = std::chrono::steady_clock::now();
+        }
+        bool have_event = short_wait
+                              ? wait_event_until(&event, deadline)
+                              : (SDL_WaitEventTimeout(&event, (Uint32)wait_ms) != 0);
+        if (frame_trace)
+        {
+            frame_t_wait1 = std::chrono::steady_clock::now();
+            frame_event_type = have_event ? (uint32_t)event.type : 0;
+        }
 
         if (have_event)
         {
@@ -1692,7 +2164,7 @@ int app_run(int argc, char **argv)
                     // Fullscreen takeovers own the viewport, so the hidden shell
                     // must not react to its layout/navigation shortcuts.
                     if (!event.key.repeat && !ui_kbd::popup_open() &&
-                        !ui_is_fullscreen(g_state))
+                        !ui_is_fullscreen(g_state) && g_state.current_tab != Tab::Studio)
                     {
                         const bool sidebar_key =
                             shortcut_matches("toggle_sidebar", key, mods) ||
@@ -1722,7 +2194,7 @@ int app_run(int argc, char **argv)
                         (shortcut_matches("immersive_lyrics", key, mods) ||
                          (key == SDLK_KP_ENTER &&
                           shortcut_matches("immersive_lyrics", SDLK_RETURN, mods))) &&
-                        !ui_kbd::has_focus())
+                        !ui_kbd::has_focus() && g_state.current_tab != Tab::Studio)
                     {
                         static Uint32 s_last_toggle = 0;
                         const Uint32 now = SDL_GetTicks();
@@ -1737,6 +2209,7 @@ int app_run(int argc, char **argv)
                     // never sees a Tab/Enter that we already acted on.
                     const bool kbd_consumed =
                         !ui_is_fullscreen(g_state) &&
+                        g_state.current_tab != Tab::Studio &&
                         ui_kbd::handle_key(g_state, key, mods, event.key.repeat);
                     if (kbd_consumed)
                     {
@@ -1805,7 +2278,7 @@ int app_run(int argc, char **argv)
                         break;
                     }
                 }
-                // Accumulate wheel deltas ourselves — ImGui 1.87+ accumulates
+                // Accumulate wheel deltas ourselves â€” ImGui 1.87+ accumulates
                 // io.MouseWheel during NewFrame() from an internal event queue,
                 // which is too late for smooth_scroll_begin_frame().
                 if (event.type == SDL_MOUSEWHEEL)
@@ -1865,6 +2338,15 @@ int app_run(int argc, char **argv)
                             shortcuts_save_if_dirty();
                         }
                         g_state.repaint_requested = true;
+                    }
+                    else if (g_state.current_tab == Tab::Studio)
+                    {
+                        // Studio owns the keyboard end to end (transport, timing
+                        // stamps, undo/redo and modal Esc/Enter). Keep the shell
+                        // shortcut chain out of the workspace; ImGui receives the
+                        // event below and draw_studio_panel() dispatches it.
+                        if (studio_modal_is_open())
+                            g_state.repaint_requested = true;
                     }
                     else if (hit("back") && !ui_kbd::popup_open())
                     {
@@ -2065,10 +2547,12 @@ int app_run(int argc, char **argv)
                 }
             } while (SDL_PollEvent(&event));
 
-            // Any real input (wheel, motion, click, key…) restarts the
+            // Any real input (wheel, motion, click, keyâ€¦) restarts the
             // 60 FPS grace window so interactive feedback stays smooth.
             last_activity_time = std::chrono::steady_clock::now();
         }
+        if (frame_trace)
+            frame_t_event = std::chrono::steady_clock::now();
 
         update_touch_long_press();
         process_touch_click();
@@ -2094,13 +2578,25 @@ int app_run(int argc, char **argv)
         // loop: textures stay queued until the window is shown again.
         const bool render_wake = repaint_now && !g_window_hidden;
 
-        // ---- Non‑event work (frame‑paced) ----
+        // ---- Nonâ€‘event work (frameâ€‘paced) ----
         // Only run when a frame is due (deadline reached) or something
         // actually changed (input event, data/thumbnail arrival). Between
         // the two the thread stays parked in those wait calls above.
         now = std::chrono::steady_clock::now();
-        if (!have_event && !render_wake && now < deadline)
+        // SDL_WaitEventTimeout can return a fraction of a millisecond before
+        // our high-resolution deadline (and 1 ms timeouts return immediately
+        // on Windows). Treat sub-millisecond slack as due instead of looping
+        // back into a zero-wait spin.
+        if (!have_event && !render_wake &&
+            now + std::chrono::milliseconds(1) < deadline)
+        {
+            if (frame_trace)
+            {
+                frame_t_house_end = now;
+                finish_frame(false, now, (float)interval_ms);
+            }
             continue;
+        }
 
         {
 
@@ -3112,7 +3608,7 @@ int app_run(int argc, char **argv)
                     g_state.sleep_volume_restore = -1;
                     g_state.user_pause_requested = true;
                     ui_notify(UiNotifyType::Info, "Sleep timer",
-                              "Paused — good night.");
+                              "Paused â€” good night.");
                 }
                 else if (remain <= (double)tunable("playback.sleep_fade_sec") && g_state.playing)
                 {
@@ -3213,10 +3709,18 @@ int app_run(int argc, char **argv)
                 static int s_last_vol = -1;
                 if (sess_sig != s_last_sess_sig || s_last_vol != vol)
                 {
-                    save_session(g_state, *display_player(),
-                                 (g_cf.pending || g_cf.active)
-                                     ? (int)g_cf.user_volume
-                                     : -1);
+                    if (!g_state.current_track_id.empty())
+                    {
+                        const double session_pos = dp ? dp->get_property_double("time-pos") : 0.0;
+                        const int session_vol =
+                            (g_cf.pending || g_cf.active) ? (int)g_cf.user_volume : vol;
+                        std::string json = session_json(g_state, session_pos, session_vol);
+                        // atomic_file uses MOVEFILE_WRITE_THROUGH on Windows;
+                        // keep that disk flush off the UI thread.
+                        tasks::spawn("save-session", [json = std::move(json)]() {
+                            atomic_file::replace_text(p100_config_path("session.json"), json);
+                        });
+                    }
                     s_last_sess_sig = sess_sig;
                     s_last_vol = vol;
                 }
@@ -3234,15 +3738,37 @@ int app_run(int argc, char **argv)
                     s_settings_saved = true;
                 }
 
-                if (g_history_dirty.exchange(false))
-                    save_playback_history(g_state.playback_history);
-                if (g_counts_dirty.exchange(false))
+                // DB writes (history/counts/log/queue) can take tens of ms on
+                // Windows, which used to land as a periodic ~50 ms UI hitch.
+                // Copy the owned data and let a tracked worker commit it.
+                const bool hist_dirty = g_history_dirty.exchange(false);
+                const bool counts_dirty = g_counts_dirty.exchange(false);
+                const bool queue_dirty = g_state.queue_dirty.exchange(false);
+                if (hist_dirty || counts_dirty || queue_dirty)
                 {
-                    save_play_counts(g_state.play_counts);
-                    save_play_log(g_state.play_log);
+                    auto history = hist_dirty ? g_state.playback_history
+                                              : std::vector<Track>{};
+                    auto counts = counts_dirty ? g_state.play_counts
+                                               : std::unordered_map<std::string, int>{};
+                    auto log = counts_dirty ? g_state.play_log
+                                            : std::vector<PlayEvent>{};
+                    auto queue = queue_dirty ? g_state.play_queue : std::vector<Track>{};
+                    tasks::spawn("save-library",
+                                 [history = std::move(history),
+                                  counts = std::move(counts), log = std::move(log),
+                                  queue = std::move(queue), hist_dirty, counts_dirty,
+                                  queue_dirty]() {
+                                     if (hist_dirty)
+                                         save_playback_history(history);
+                                     if (counts_dirty)
+                                     {
+                                         save_play_counts(counts);
+                                         save_play_log(log);
+                                     }
+                                     if (queue_dirty)
+                                         save_play_queue(queue);
+                                 });
                 }
-                if (g_state.queue_dirty.exchange(false))
-                    save_play_queue(g_state.play_queue);
                 last_save_time = now;
             }
 
@@ -3267,16 +3793,22 @@ int app_run(int argc, char **argv)
             // repaint, loading feedback, the moving seek bar while playing,
             // or a 5 s safety frame that catches any unflagged state drift.
             // A minimized/hidden window never renders at all.
+            if (frame_trace)
+                frame_t_house_end = std::chrono::steady_clock::now();
             static auto last_render_time = std::chrono::steady_clock::now();
             const bool want_render =
                 (have_event || repaint_now || animating || g_state.loading ||
-                 recently_active || g_cf.pending.load() ||
+                 recently_active || studio_smooth ||
+                 g_cf.pending.load() ||
                  g_cf.active.load() || (g_state.playing) || g_state.video_active ||
                  g_state.video_loading.load() || g_state.video_page_alpha > 0.001f ||
                  (now - last_render_time) > std::chrono::seconds(tunable_int("ui.render_safety_sec"))) &&
                 !g_window_hidden;
             if (want_render)
             {
+            if (frame_trace)
+                frame_t_render_start = std::chrono::steady_clock::now();
+            texture_cache_begin_frame();
             // Re-scale the ImGui style only when something that feeds it
             // changed. Re-running ScaleAllSizes() and the full palette
             // assignment on every frame was pure per-frame CPU work.
@@ -3313,8 +3845,14 @@ int app_run(int argc, char **argv)
             ImGui_ImplSDL2_NewFrame();
             smooth_scroll_begin_frame(); // capture & zero io.MouseWheel BEFORE NewFrame consumes it
             ui_popup_blur_reset();       // popups re-register while this frame is built
-            ImGui::NewFrame();           // now sees io.MouseWheel == 0 → no default scroll
+            ImGui::NewFrame();           // now sees io.MouseWheel == 0 â†’ no default scroll
             ui_kbd::frame_begin(g_state);
+            if (frame_trace)
+            {
+                frame_t_after_newframe = std::chrono::steady_clock::now();
+                frame_newframe_ms =
+                    frame_elapsed_ms(frame_t_render_start, frame_t_after_newframe);
+            }
 
             const bool fullscreen_view = ui_is_fullscreen(g_state);
             ui_anim_sidebar_freeze(fullscreen_view);
@@ -3331,7 +3869,14 @@ int app_run(int argc, char **argv)
             }
             s_was_fullscreen_view = fullscreen_view;
 
-            process_texture_queue();
+            if (frame_trace)
+            {
+                const auto t_tex0 = std::chrono::steady_clock::now();
+                process_texture_queue();
+                frame_texture_ms = frame_elapsed_ms(t_tex0, std::chrono::steady_clock::now());
+            }
+            else
+                process_texture_queue();
             playlist_export_poll(g_state);
 
             // Mirror crossfade state for the backdrop transition. The colour
@@ -3376,6 +3921,12 @@ int app_run(int argc, char **argv)
             ui_backdrop_update(g_state);
             apply_cover_accent(g_state);
             ui_backdrop_draw();
+            if (frame_trace)
+            {
+                frame_t_after_backdrop = std::chrono::steady_clock::now();
+                frame_backdrop_ms =
+                    frame_elapsed_ms(frame_t_after_newframe, frame_t_after_backdrop);
+            }
 
             if (fullscreen_view)
             {
@@ -3410,8 +3961,19 @@ int app_run(int argc, char **argv)
                 // after the other windows): the search typeahead dropdown.
                 draw_search_suggestions_overlay(g_state);
             }
-            updater::poll();
-            autosync::poll(g_state);
+            if (frame_trace)
+            {
+                const auto t_poll0 = std::chrono::steady_clock::now();
+                frame_widgets_ms = frame_elapsed_ms(frame_t_after_backdrop, t_poll0);
+                updater::poll();
+                autosync::poll(g_state);
+                frame_poll_ms = frame_elapsed_ms(t_poll0, std::chrono::steady_clock::now());
+            }
+            else
+            {
+                updater::poll();
+                autosync::poll(g_state);
+            }
             draw_playlist_export_popup(g_state);
             draw_playlist_export_progress(g_state);
             ui_auth_poll(g_state);
@@ -3434,9 +3996,9 @@ int app_run(int argc, char **argv)
             {
                 ImGui::Begin("Unicode Test", &show_demo);
                 ImGui::Text("English: Hello World");
-                ImGui::Text("Cyrillic: Привет, мир!");
-                ImGui::Text("Romanian: Bună ziua, lume!");
-                ImGui::Text("Romanian diacritics: ă â î ș ț");
+                ImGui::Text("Cyrillic: ÐŸÑ€Ð¸Ð²ÐµÑ‚, Ð¼Ð¸Ñ€!");
+                ImGui::Text("Romanian: BunÄƒ ziua, lume!");
+                ImGui::Text("Romanian diacritics: Äƒ Ã¢ Ã® È™ È›");
                 ImGui::End();
             }
 
@@ -3496,6 +4058,8 @@ int app_run(int argc, char **argv)
             if (g_state.video_active || g_state.video_loading.load() ||
                 g_state.video_page_alpha > 0.001f)
             {
+                const auto t_vid0 = frame_trace ? std::chrono::steady_clock::now()
+                                                : std::chrono::steady_clock::time_point{};
                 if (g_state.video_loading.load())
                 {
                     video_preload_poll();
@@ -3512,10 +4076,24 @@ int app_run(int argc, char **argv)
                 {
                     video_surface().render();
                 }
+                if (frame_trace)
+                    frame_video_ms = frame_elapsed_ms(t_vid0, std::chrono::steady_clock::now());
             }
 
             ui_kbd::frame_end(g_state);
             ImGui::Render();
+            if (ImDrawData *memory_dd = ImGui::GetDrawData())
+            {
+                g_imgui_vtx_peak =
+                    std::max(g_imgui_vtx_peak, (size_t)std::max(0, memory_dd->TotalVtxCount));
+                g_imgui_idx_peak =
+                    std::max(g_imgui_idx_peak, (size_t)std::max(0, memory_dd->TotalIdxCount));
+            }
+            if (frame_trace)
+                frame_ui_ms = frame_elapsed_ms(frame_t_render_start,
+                                               std::chrono::steady_clock::now());
+            const auto frame_t_gl0 = frame_trace ? std::chrono::steady_clock::now()
+                                                 : std::chrono::steady_clock::time_point{};
             glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
             glClearColor(ui_c().bg.x, ui_c().bg.y, ui_c().bg.z, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT);
@@ -3576,7 +4154,18 @@ int app_run(int argc, char **argv)
             {
                 ImGui_ImplOpenGL3_RenderDrawData(draw_data);
             }
+            if (frame_trace)
+                frame_gl_ms = frame_elapsed_ms(frame_t_gl0, std::chrono::steady_clock::now());
+            if (frame_trace)
+                frame_t_swap0 = std::chrono::steady_clock::now();
             SDL_GL_SwapWindow(window);
+            texture_cache_end_frame();
+            if (frame_trace)
+            {
+                frame_swap_ms = frame_elapsed_ms(frame_t_swap0, std::chrono::steady_clock::now());
+                frame_render_ms = frame_elapsed_ms(frame_t_render_start,
+                                                   std::chrono::steady_clock::now());
+            }
             if (!first_frame_done)
             {
                 first_frame_done = true;
@@ -3596,11 +4185,30 @@ int app_run(int argc, char **argv)
             // Mesa/compositing WMs on Linux return from the swap immediately,
             // which is why the old code looked fine there and only Windows
             // (WGL honours swap interval 1) appeared to drop frames.
-            next_frame = now + std::chrono::milliseconds(interval_ms);
+            next_frame = frame_start_tp + interval_duration;
+            if (frame_trace)
+                finish_frame(want_render, std::chrono::steady_clock::now(),
+                             (float)interval_ms);
         }
     }
 
     diagnostics::stop_watchdog();
+    if (frame_trace)
+    {
+        diagnostics::set_frame_profile_provider(nullptr);
+        const std::string report_path = p100_config_path("frame-profile.txt");
+        std::ofstream report_out(report_path, std::ios::binary);
+        if (report_out)
+        {
+            report_out << frame_profiler.report();
+            report_out << "\nMemory:\n" << app_memory_summary();
+            report_out << "os_timer_1ms=" << (high_res_timer_active() ? "on" : "off") << "\n";
+            report_out << "os_process_threads_at_exit=" << process_thread_count() << "\n";
+            report_out.close();
+        }
+        diagnostics::log("frame", "frame profile saved to " + report_path);
+    }
+    disable_high_res_timer();
     DLOG("shutdown: save session");
     // ---- Save session on shutdown ----
     save_session(g_state, *g_player,
@@ -3634,6 +4242,8 @@ int app_run(int argc, char **argv)
     updater::shutdown();
     DLOG("shutdown: tasks");
     tasks::shutdown();
+    DLOG("shutdown: blur caches");
+    ui_hero_blur_clear();
     DLOG("shutdown: textures");
     clear_texture_cache();
     DLOG("shutdown: players");

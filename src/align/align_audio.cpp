@@ -590,6 +590,9 @@ static bool run_mdx_on_raw_stereo(const std::string &raw_in, uint64_t input_fram
         if (progress)
             progress(total_chunks > 0 ? std::min(99, chunks_done * 100 / total_chunks) : 0);
     }
+    // The ONNX vocal-separation session is no longer needed once all chunks
+    // are inferred; release it before resampling/writing the result.
+    model.unload();
     out.close();
     if (written < input_frames)
     {

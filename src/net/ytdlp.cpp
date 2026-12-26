@@ -157,10 +157,10 @@ static std::atomic<bool> g_backend_stopping{false};
 static std::atomic<bool> g_backend_guest{false};
 static std::atomic<bool> g_optional_backends_enabled{true};
 static std::atomic<bool> g_backend_deferred{false};
-// Master switch for the Python helper processes. Default true here so tests
-// and callers that never touch the setting keep the historical behaviour; the
-// app applies the persisted setting (off by default) before starting.
-static std::atomic<bool> g_python_backend_enabled{true};
+// Master switch for the persistent Python helper processes. Defaults off:
+// the app applies the persisted setting before starting, and unsupported or
+// failed native commands use a disposable one-shot worker.
+static std::atomic<bool> g_python_backend_enabled{false};
 
 // ---- Live backend command log (for the in-app debug window) ----
 static std::mutex g_backend_log_mutex;
@@ -430,6 +430,11 @@ static void record_backend_error(const std::string &response)
         err.message = response;
     std::lock_guard<std::mutex> lock(g_backend_error_mutex);
     g_backend_error = std::move(err);
+    // An auth failure means the stored cookie is no longer usable. Treat the
+    // rest of this session as guest mode so account-only pages show the
+    // sign-in prompt instead of repeatedly firing failing playlist fetches.
+    if (g_backend_error.kind == BackendErrKind::Auth)
+        g_backend_guest.store(true, std::memory_order_relaxed);
 }
 
 // Backend commands must never hang the UI thread forever: a wedged Python
@@ -2090,7 +2095,36 @@ void sanitize_lyrics_timestamps(Lyrics &out)
         line.end_ms = end;
         sanitize_lyric_word_array(line.words, line.start_ms, line.end_ms);
         sanitize_lyric_word_array(line.bg_words, line.start_ms, line.end_ms);
+
+        // Timing provenance is recomputed after sanitization so cached
+        // synthetic line ends (end == start or end == next.start) can never
+        // masquerade as real word/syllable end timestamps.
+        bool has_real_span_end = false;
+        auto scan_real_span = [&](const std::vector<LyricWord> &words) {
+            for (const LyricWord &w : words)
+            {
+                if (w.end_ms > w.start_ms && w.end_ms > line.start_ms)
+                    has_real_span_end = true;
+                for (const LyricSyllable &syl : w.syllables)
+                    if (syl.end_ms > syl.start_ms &&
+                        syl.end_ms > line.start_ms)
+                        has_real_span_end = true;
+            }
+        };
+        scan_real_span(line.words);
+        scan_real_span(line.bg_words);
+        line.has_real_end_times = has_real_span_end;
+        line.is_line_only = !has_real_span_end;
     }
+
+    out.has_real_end_times = false;
+    for (const RichLyricLine &line : out.rich)
+        if (line.has_real_end_times)
+        {
+            out.has_real_end_times = true;
+            break;
+        }
+    out.is_line_only = out.synced && !out.has_real_end_times;
 
     const size_t count = std::max(out.lines.size(), out.rich.size());
     if (out.times.size() < count)
@@ -2123,6 +2157,8 @@ bool parse_lyrics_json(const std::string &json, Lyrics &out)
     out.ok = true;
     out.none = false;
     out.synced = false;
+    out.is_line_only = false;
+    out.has_real_end_times = false;
     out.source.clear();
     out.source_provider.clear();
     out.auto_synced = false;
@@ -3100,7 +3136,7 @@ std::vector<Track> fetch_recommendations(bool force_fresh, int limit)
                         // were hydrated (or with the old zero-duration shape)
                         // are discarded and regenerated once.
                         const bool hydrated =
-                            json.find("\"hydrated\":3") != std::string::npos;
+                            json.find("\"hydrated\":4") != std::string::npos;
                         if (hydrated)
                         {
                             store_home_continuation(continuation);
@@ -3165,7 +3201,7 @@ std::vector<Track> fetch_recommendations(bool force_fresh, int limit)
     {
         // Persist the hydrated rows (duration_sec filled in), marked hydrated
         // so an offline launch keeps them instead of refetching forever.
-        std::string cached = "{\"hydrated\":3,\"tracks\":[";
+        std::string cached = "{\"hydrated\":4,\"tracks\":[";
         for (std::size_t i = 0; i < tracks.size(); ++i)
         {
             if (i)
@@ -4056,20 +4092,44 @@ bool fetch_album(const std::string &browse_id, Album &out)
     return !out.tracks.empty() || !out.title.empty();
 }
 
-bool fetch_album_for_track(const std::string &video_id, std::string &browse_id, std::string &album_name)
+AlbumLookupStatus lookup_album_for_track(const std::string &video_id,
+                                         std::string &browse_id,
+                                         std::string &album_name)
 {
+    browse_id.clear();
+    album_name.clear();
     if (video_id.empty() || is_local_media_id(video_id))
-        return false;
+        return AlbumLookupStatus::NotFound;
     std::string response = send_command("album_of " + video_id);
-    if (response.empty() || response.find("\"error\"") != std::string::npos)
-        return false;
+    if (response.empty())
+        return AlbumLookupStatus::Failed;
+    if (response.find("\"error\"") != std::string::npos)
+    {
+        std::string error = json_get_string(response, "error");
+        if (error.empty())
+            error = response;
+        if (error.find("Could not identify") != std::string::npos ||
+            error.find("No album") != std::string::npos ||
+            error.find("Missing video_id") != std::string::npos)
+            return AlbumLookupStatus::NotFound;
+        return AlbumLookupStatus::Failed;
+    }
     browse_id = json_get_string(response, "album_id");
     if (browse_id.empty())
         browse_id = json_get_string(response, "browse_id");
     album_name = json_get_string(response, "album_name");
     if (album_name.empty())
         album_name = json_get_string(response, "album");
-    return !browse_id.empty();
+    if (browse_id.empty() && album_name.empty())
+        return AlbumLookupStatus::NotFound;
+    return AlbumLookupStatus::Found;
+}
+
+bool fetch_album_for_track(const std::string &video_id, std::string &browse_id,
+                           std::string &album_name)
+{
+    return lookup_album_for_track(video_id, browse_id, album_name) ==
+           AlbumLookupStatus::Found;
 }
 
 bool fetch_artist(const std::string &browse_id, ArtistInfo &out)
@@ -4908,6 +4968,22 @@ static bool native_handle_command(const std::string &cmd, std::string &out,
     {
         std::string error;
         if (native::song_about(arg, out, error))
+            return true;
+        if (!error.empty())
+            error_out = error;
+    }
+    if (word == "chapters" && arg.size() == 11)
+    {
+        std::string error;
+        if (native::chapters(arg, out, error))
+            return true;
+        if (!error.empty())
+            error_out = error;
+    }
+    if (word == "song_extras" && arg.size() == 11)
+    {
+        std::string error;
+        if (native::song_extras(arg, out, error))
             return true;
         if (!error.empty())
             error_out = error;

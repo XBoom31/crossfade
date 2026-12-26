@@ -25,7 +25,8 @@ int ui_hero(const std::string &eyebrow, const std::string &title,
             const std::vector<UiHeroChip> &chips,
             const std::vector<UiHeroAction> &actions,
             const UiPageAnim &anim, bool live_dot,
-            int backdrop_style, float backdrop_strength)
+            int backdrop_style, float backdrop_strength,
+            UiHeroCustomArt custom_art, const void *custom_art_ctx)
 {
     const UiMetrics &m = ui_m();
     const float avail = std::max(1.0f, ImGui::GetContentRegionAvail().x);
@@ -151,8 +152,11 @@ int ui_hero(const std::string &eyebrow, const std::string &title,
     dl->AddRectFilled(ImVec2(art_min.x + 1.0f * m.layout_scale, art_min.y + 3.0f * m.layout_scale),
                       ImVec2(art_max.x + 1.0f * m.layout_scale, art_max.y + 4.0f * m.layout_scale),
                       IM_COL32(0, 0, 0, (int)((day > 0.5f ? 44.0f : 112.0f) * hero_t)), m.radius_lg);
-    ui_draw_cover(dl, art_url, art_min, art_max, m.radius_lg, 1.0f, fallback,
-                  art_scope, true, true);
+    if (custom_art)
+        custom_art(dl, art_min, art_max, m.radius_lg, custom_art_ctx);
+    else
+        ui_draw_cover(dl, art_url, art_min, art_max, m.radius_lg, 1.0f, fallback,
+                      art_scope, true, true);
     const float elapsed = (float)(anim.now - anim.start);
 
     const float text_right = origin.x + avail - pad;

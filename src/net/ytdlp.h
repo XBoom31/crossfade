@@ -72,6 +72,12 @@ struct RichLyricLine
     // backing-line flag from the local aligner sidecar.
     std::string voice_id;
     bool is_bg = false;
+    // Timing provenance. `is_line_only` is true when the line has no real
+    // word/syllable/background span timings; `has_real_end_times` is true when
+    // those real spans (or a provider line end backed by them) exist. Synthetic
+    // line.end values in line-synced caches never set these flags.
+    bool is_line_only = false;
+    bool has_real_end_times = false;
 };
 
 struct Lyrics
@@ -79,6 +85,8 @@ struct Lyrics
     bool ok = false;
     bool none = false;
     bool synced = false;
+    bool is_line_only = false;      // synced track with no word/syllable timings
+    bool has_real_end_times = false; // at least one line has real span timings
     std::string source;
     // Original fetched provider preserved when local auto-sync is applied.
     std::string source_provider;
@@ -384,6 +392,17 @@ struct Album
 };
 
 bool fetch_album(const std::string &browse_id, Album &out);
+enum class AlbumLookupStatus
+{
+    Found,
+    NotFound,
+    Failed,
+};
+// Album lookup that distinguishes a definite "no album" answer from a
+// backend/network failure, so background repair only caches real misses.
+AlbumLookupStatus lookup_album_for_track(const std::string &video_id,
+                                         std::string &browse_id,
+                                         std::string &album_name);
 bool fetch_album_for_track(const std::string &video_id, std::string &browse_id, std::string &album_name);
 
 struct ArtistAlbum

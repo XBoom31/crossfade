@@ -36,6 +36,12 @@ bool lyrics(const std::string &video_id, const std::string &target_lang,
 // Song "About" data: description, view count, publish date and category from
 // the same player/microformat response as the meta lookup.
 bool song_about(const std::string &video_id, std::string &json, std::string &error);
+// Chapter markers parsed from the watch-next page. Returns {"chapters":[]} when
+// the video has none so the caller does not fall back to Python.
+bool chapters(const std::string &video_id, std::string &json, std::string &error);
+// About-panel extras: likes, upload date and top comments from the watch-next
+// page and its comments continuation. Returns the Python get_song_extras shape.
+bool song_extras(const std::string &video_id, std::string &json, std::string &error);
 
 // Unison-only probe that succeeds only when the payload has word timings.
 bool word_lyrics(const std::string &video_id, std::string &json, std::string &error);

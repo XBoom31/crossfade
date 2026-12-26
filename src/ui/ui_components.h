@@ -10,6 +10,12 @@ struct UiMetrics;
 struct AppState;
 struct Track;
 
+enum class TrackQuickActions
+{
+    Default, // Like / Play next / Add to queue
+    Queue,   // Like / Move to top / Remove from queue
+};
+
 struct TrackRowOptions
 {
     bool show_rank = false;
@@ -17,8 +23,21 @@ struct TrackRowOptions
     bool show_album = false;
     bool show_duration = true;
     bool show_plays = false;
+    bool show_size = false;
+    std::string size_text;
+    std::string size_tooltip;
+    // Queue-style middle column: party/video provenance takes precedence over
+    // the album name instead of showing only the album.
+    bool source_context = false;
+    // Fallback middle column for queues without album metadata.
+    bool show_source = false;
     bool show_delete = false;
     const char *delete_label = "Delete";
+    // Draw the inline Delete pill when show_delete is on. Downloads turn this
+    // off so deletion stays behind the "Delete offline copy" confirmation.
+    bool inline_delete = true;
+    // Allow the context-menu / Vim delete action without an inline button.
+    bool allow_delete = false;
     bool show_download = false;
     bool show_art_play = true;
     bool compact = false;
@@ -39,6 +58,18 @@ struct TrackRowOptions
     // Draw the shared right-click menu / "More" button. Studio turns this off
     // so its local/beat lists don't offer YouTube-only actions.
     bool show_context_menu = true;
+    TrackQuickActions quick_actions = TrackQuickActions::Default;
+    // Queue panel: row activation sets queue_play_index instead of calling
+    // ui_play_track() (starting a queue row consumes the rows before it).
+    bool queue_play = false;
+    // Artwork click plays immediately, optionally toggling the active track.
+    bool art_click_plays = false;
+    bool art_click_toggle_current = false;
+    // Highlight a row whose id matches the current track.
+    bool mark_current = true;
+    // Override the title/secondary copy (e.g. unresolved queue entries).
+    std::string title_override;
+    bool title_muted = false;
     bool draggable = false;
     const char *drag_type = nullptr;
     // Reserve extra space on the right (e.g. the album page's floating
@@ -46,6 +77,15 @@ struct TrackRowOptions
     float right_pad = 0.0f;
     // Make the secondary line (artist subtitle) a hoverable link.
     bool artist_link = false;
+    // Decouple the row's list/UI index from the source-list index used when
+    // starting playback (sorted/filtered views need both).
+    int play_index = -1;
+    // Duplicate-safe active-row matching: when enabled, only the occurrence at
+    // active_entry_index is marked as playing instead of every row sharing the
+    // current track id.
+    bool use_entry_active = false;
+    int entry_index = -1;
+    int active_entry_index = -1;
 };
 
 struct TrackRowResult
@@ -71,9 +111,47 @@ struct TrackRowResult
     bool drop_received = false;
     int drag_from = -1;
     int drop_to = -1;
+    // Queue-style quick actions handled by the caller after the row loop.
+    bool queue_move_top = false;
+    bool queue_remove = false;
+    // Vim Delete on a row where context deletion isn't enabled (Queue).
+    bool delete_action = false;
+    // The artwork itself was clicked (play/toggle already handled by the row).
+    bool art_clicked = false;
 };
 
+// Shared sizing for track-list rows across Playlists, Downloads and Radio.
+// Row height, thumbnail size, padding and title/artist typography all come
+// from here so switching tabs never causes a scale jump.
+struct UiTrackListMetrics
+{
+    float art = 0.0f;
+    float title_base = 0.0f;
+    float meta_base = 0.0f;
+    float title_line = 0.0f;
+    float meta_line = 0.0f;
+    float inner_gap = 0.0f;
+    float pad_y = 0.0f;
+    float row_h = 0.0f;
+    float pitch = 0.0f;
+    float row_pad_x = 0.0f;
+    float rank_w = 0.0f;
+};
+UiTrackListMetrics ui_track_list_metrics(float art_size = 0.0f, bool compact = false);
+// Shared album-column eligibility: a list shows ALBUM when any row has real
+// album metadata (the placeholder "Unknown Album" does not count).
+bool ui_track_has_album(const Track &track);
+bool ui_tracks_have_album(const std::vector<Track> &tracks);
+
 TrackRowResult ui_track_row(AppState &state, const Track &track, int index, const TrackRowOptions &options = {});
+// Column labels matching ui_track_row() geometry (# / TRACK / optional ALBUM /
+// DURATION). Options describe the same row shape used by the list below.
+void ui_track_row_header(const TrackRowOptions &options, float art_size = 0.0f,
+                         bool compact = false);
+// Shared muted, letter-spaced ALL-CAPS table header label (Downloads +
+// Playlists). `align`: 0 = left, 1 = centre, 2 = right.
+void ui_table_header_label(const char *text, const ImVec2 &origin, float height, float x,
+                           int align = 0);
 
 // True shortly after main.cpp synthesized a click from a touch tap. Rows use
 // it to make a single tap act like the double-click "play" gesture.
@@ -95,7 +173,8 @@ int ui_reveal_base(float list_top_screen_y, float row_pitch);
 // rounded button with icon+label, hover ease and click pulse. Returns true
 // when clicked.
 bool ui_pill_button(const char *id, const char *label, UiIcon icon, ImVec2 pos,
-                    ImVec2 size, bool primary, float alpha, bool enabled);
+                    ImVec2 size, bool primary, float alpha, bool enabled,
+                    float icon_rotation = 0.0f, bool active = false);
 float ui_pill_hover_value(ImGuiID id, bool hovered);
 float ui_pill_pulse_value(ImGuiID id, double now, bool clicked);
 

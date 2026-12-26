@@ -1,4 +1,4 @@
-#include "ui_layout.h"
+﻿#include "ui_layout.h"
 #include "tunables.h"
 #include "ui.h"
 #include "ui_theme.h"
@@ -86,8 +86,11 @@ AppLayout ui_compute_layout(const AppState &state, const ImGuiIO &io)
         bool target_docked = true;
         // The lyrics drawer is a "now playing" surface: don't reserve the
         // content width for it while nothing is playing.
+        // Studio is a fixed-viewport workspace: collapse the right rail while it
+        // owns the content area, then restore it automatically on other tabs.
         const bool want_lyrics =
-            state.settings.lyrics_panel_open && !state.current_track_id.empty();
+            state.settings.lyrics_panel_open && !state.current_track_id.empty() &&
+            state.current_tab != Tab::Studio;
         if (want_lyrics)
         {
             target_w = clampf(want, l.lyrics_min_w, l.lyrics_max_w);

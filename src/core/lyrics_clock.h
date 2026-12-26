@@ -13,6 +13,9 @@
 #include <string>
 #include <vector>
 
+struct Lyrics;
+struct LyricWord;
+
 namespace lyrics_clock
 {
 
@@ -152,5 +155,135 @@ inline std::string resolve_provider_label(bool auto_synced, bool reverted,
 // Strict monotonic sanitization for an already-populated line start list
 // (used on cache load/parse).
 void sanitize_line_starts(std::vector<int> &starts_ms);
+
+// ---- Intro / interlude dots ----
+// Shared, pure decision logic for the docked Sidebar three-dot wait indicator
+// and the full-screen intro/gap loader. Both renderers call this with the
+// unified visual clock (`lyrics_visual_time`, minus the user's lyrics offset)
+// so they can never disagree about whether a pause is real.
+constexpr float kIntroDotsMinSec = 5.0f;
+constexpr float kInterludeGapMinSec = 7.0f;
+constexpr float kLineOnlyMinRawSpanSec = 11.0f;
+constexpr float kLineOnlyMinGapAfterEstSec = 6.5f;
+constexpr float kDotsFadeInDelaySec = 0.5f;
+constexpr float kDotsFadeOutLeadSec = 0.5f;
+// Intro visibility window and the cushion before the next line takes over.
+constexpr float kIntroDotsStartSec = 0.25f;
+constexpr float kIntroDotsEndLeadSec = 0.10f;
+// Fade-out lead ends this far before the next line's timestamp so the dots
+// never touch the incoming highlighted lyric.
+constexpr float kInterludeHideLeadSec = 0.05f;
+constexpr float kDotsFadeInSec = 0.16f;
+constexpr float kVocalDensityThreshold = 0.12f;
+
+struct InterludeDotsState
+{
+    bool show = false;         // visible inside the timing window right now
+    bool intro = false;        // pre-first-line intro (vs an interlude gap)
+    bool gap_qualifies = false; // a genuine long instrumental gap exists
+    bool prev_finished = false; // the gap's previous line has finished
+    int key = -1;              // 0 = intro, gap_after + 1 = gap
+    int gap_after = -1;        // line index before the gap
+    int next_line = -1;        // next real line (or first line for intro)
+    double visible_start = -1.0;
+    double visible_end = -1.0;
+    double progress_start = -1.0;
+    double progress_end = -1.0;
+    double prev_start = -1.0;
+    double prev_end = -1.0;
+    double next_start = -1.0;
+    double raw_span = 0.0;
+    double eff_gap = 0.0;
+    double min_sec = 0.0;
+    bool real_end = false;
+    const char *reason = "off"; // intro|gap|below_min|line_only_guard|bg_active|active_line|off
+    float progress = 0.0f;     // 0..1 through the real intro/gap
+    float alpha = 0.0f;        // fade envelope, 1 at the middle of the wait
+};
+
+// Decide whether intro/interlude wait dots should be shown at visual time `t`
+// (seconds, already adjusted by settings.lyrics_offset). `vocal_density`, when
+// non-null, is the cached per-second vocal-stem RMS array from AutoMix's cache
+// (read-only): active vocal buckets extend the previous line so dots stay
+// suppressed while a held vocal/echo is still audible across the gap.
+InterludeDotsState should_show_interlude_dots(
+    const Lyrics &lx, double t,
+    const std::vector<float> *vocal_density = nullptr);
+
+// One compact telemetry line for the shared dots decision. Pure so the exact
+// reported values are unit-testable and identical to the UI debug log.
+std::string format_interlude_dots_telemetry(const InterludeDotsState &st);
+
+// ---- Verse finish / past-line settle ----
+// Handoff/transition tuning shared by both lyric renderers.
+// The outgoing verse keeps its accent colour and finishes its wipe while it
+// glides up: hold the bright colour briefly, then fade to the past-line tone.
+constexpr double kLineFinishSec = 1.60;
+constexpr double kLineColorHoldSec = 0.90;
+constexpr double kLineSettleSec = 0.65;
+constexpr double kSweepCatchupWindowSec = 0.24;
+constexpr double kSweepBaseTauSec = 0.045;
+constexpr double kSweepMinTauSec = 0.008;
+
+// Clamp a word/syllable/line end so a fast line whose audio timestamp
+// overshoots the next line's start reaches 100% by that handoff timestamp.
+double clamp_vocal_end(double start, double end, double next_start);
+float handoff_span_fill(double start, double end, double next_start, double t);
+// Dynamic sweep smoothing: fixed base tau normally, tightening toward
+// kSweepMinTauSec as the remaining time to the segment end drops.
+double adaptive_sweep_tau(double remaining_to_end_sec);
+
+// Normalized timing spans for one line's words/syllables. Missing or reversed
+// starts/ends get sane monotonic bounds; syllable gaps inside a word are
+// closed so the wipe never freezes mid-word; short inter-word gaps glide
+// instead of stopping.
+struct SweepSpan
+{
+    double start_sec = 0.0;
+    double end_sec = 0.0;
+};
+struct WordSweepSpans
+{
+    double start_sec = 0.0;
+    double end_sec = 0.0;
+    std::vector<SweepSpan> syllables;
+};
+std::vector<WordSweepSpans> build_word_sweep_spans(
+    const std::vector<LyricWord> &words, double line_end_bound_sec = -1.0,
+    double next_line_start_sec = -1.0);
+
+// Critically damped sweep spring (position + velocity), used by both lyric
+// renderers so the wipe carries inertia through boundaries and short gaps.
+struct SweepSpring
+{
+    float x = 0.0f;
+    float v = 0.0f;
+};
+SweepSpring sweep_spring_step(const SweepSpring &state, float target,
+                              float min_x, float max_x, float dt,
+                              double tau_sec);
+
+struct LineTransition
+{
+    std::uint64_t track_gen = 0;
+    std::uint64_t seek_epoch = 0;
+    bool initialized = false;
+    bool was_active = false;
+    bool transitioning = false;
+    double elapsed = 0.0;
+    float finish_t = 1.0f; // 0 -> 1 over kLineFinishSec
+    float settle_t = 1.0f; // 0 -> 1 over kLineSettleSec
+
+    bool animating() const
+    {
+        return finish_t < 1.0f || settle_t < 1.0f;
+    }
+    void reset(std::uint64_t gen, std::uint64_t epoch);
+    // `is_active` = current active line; `is_past` = line belongs to past.
+    // Active->past starts the finish/settle curves; epoch/gen changes reset
+    // cleanly without carrying animation across a seek or track change.
+    void update(std::uint64_t gen, std::uint64_t epoch, bool is_active,
+                bool is_past, double dt);
+};
 
 } // namespace lyrics_clock

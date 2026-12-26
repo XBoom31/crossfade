@@ -7,6 +7,7 @@
 #include "ui_notify.h"
 #include "ui_theme.h"
 #include "ytdlp.h"
+#include "jokes.h"
 
 #include <algorithm>
 #include <chrono>
@@ -200,7 +201,13 @@ void draw_youtube_panel(AppState &state)
 
     if (state.youtube_playlists_loading.load() && state.youtube_playlists.empty())
     {
-        ui_empty_state(UiIcon::Playlist, "Loading playlists", "Fetching from your YouTube account");
+        ui_empty_state(
+            UiIcon::Playlist, "Loading playlists",
+            jokes::pick("loading|yt_panel|" +
+                            std::to_string(state.youtube_playlists_request.load()) +
+                            "|" + std::to_string(ui_page_epoch()), "loading",
+                        jokes::kLoadingLines)
+                .c_str());
         return;
     }
 
@@ -324,7 +331,10 @@ void draw_youtube_panel(AppState &state)
 
     if (selected < 0 || selected >= (int)state.youtube_playlists.size())
     {
-        ui_empty_state(UiIcon::Playlist, "Select a playlist", "Your YouTube playlists live here");
+        ui_empty_state(
+            UiIcon::Playlist, "Select a playlist",
+            jokes::pick("empty|yt_select|" + std::to_string(ui_page_epoch()), "empty_youtube", jokes::kEmptyYouTube)
+                .c_str());
     }
     else
     {
@@ -447,7 +457,13 @@ void draw_youtube_panel(AppState &state)
         // them in silently — no blocking spinner on a cache hit.
         if (state.youtube_playlist_loading.load() && state.youtube_playlist_loaded_id != pl.id)
         {
-            ui_empty_state(UiIcon::Playlist, "Loading tracks", "Fetching playlist");
+            ui_empty_state(
+                UiIcon::Playlist, "Loading tracks",
+                jokes::pick("loading|yt_tracks|" + pl.id + "|" +
+                                std::to_string(ui_page_epoch()) + "|" +
+                                std::to_string(state.youtube_playlist_request.load()),
+                            "loading", jokes::kLoadingLines)
+                    .c_str());
         }
         else if (state.youtube_playlist_loaded_id != pl.id &&
                  state.youtube_playlist_failed_id == pl.id && !state.youtube_playlist_error_msg.empty())
@@ -480,6 +496,9 @@ void draw_youtube_panel(AppState &state)
                 const std::string total = ui_format_duration(ui_tracks_duration(*tracks));
                 if (!total.empty())
                     meta += "  \xC2\xB7  " + total;
+                meta += "  \xC2\xB7  " +
+                        jokes::pick("page|youtube|" + std::to_string(ui_page_epoch()),
+                                    "page_youtube", jokes::kYouTubeTaglines);
             }
             ui_section_header(pl.title.empty() ? "Playlist" : pl.title.c_str(),
                               meta.c_str());
@@ -512,11 +531,17 @@ void draw_youtube_panel(AppState &state)
 
             if (!tracks || tracks->empty())
             {
-                ui_empty_state(UiIcon::Playlist, "No tracks", "This playlist is empty");
+                ui_empty_state(
+                    UiIcon::Playlist, "No tracks",
+                    jokes::pick("empty|yt_tracks|" + pl.id + "|" +
+                                    std::to_string(ui_page_epoch()),
+                                "empty_youtube", jokes::kEmptyYouTube)
+                        .c_str());
             }
             else
             {
                 const double reveal_start = ui_anim_track_list_reveal("yt_playlist", *tracks);
+                const bool has_album = ui_tracks_have_album(*tracks);
                 const float row_pitch = ui_track_row_pitch(ui_elem("list_thumb", 44.0f));
                 auto kbd_list = ui_kbd::list_begin("youtube_tracks", count, row_pitch, 1);
                 ImGuiListClipper clipper;
@@ -527,6 +552,7 @@ void draw_youtube_panel(AppState &state)
                 {
                     const Track &track = (*tracks)[i];
                     TrackRowOptions opt;
+                    opt.show_album = has_album;
                     opt.show_duration = true;
                     opt.art_size = ui_elem("list_thumb", 44.0f);
                     // This view plays on single click; keep row-internal

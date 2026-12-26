@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <string>
 #include <GL/gl.h>
 
@@ -37,6 +38,10 @@ std::string texture_highres_url(const std::string &url,
 // Returns id + pixel dimensions for a URL, kicking off a background load
 // if it isn't cached yet. id == 0 while loading / after a failed fetch.
 TextureInfo texture_info(const std::string &url);
+// High-resolution variant for large displays (album/artist hero, immersive
+// lyrics). Cached separately from the 256 px list thumbnail; both obey the
+// same LRU byte budget.
+TextureInfo texture_info_hires(const std::string &url);
 
 // Best available cover for a track: the upgraded (maxres/1080) URL first, then
 // the 640px YouTube cut if the upgrade is missing, then the original URL.
@@ -44,6 +49,8 @@ TextureInfo texture_info(const std::string &url);
 // ready right now.
 TextureInfo texture_cover_info(const std::string &url,
                                const std::string &video_id = std::string());
+TextureInfo texture_cover_info_hires(const std::string &url,
+                                     const std::string &video_id = std::string());
 // Cached dominant colour for a thumbnail. Cheap to call every frame: the
 // analysis happens once, in the loader, while the image is already decoded.
 TextureColor texture_dominant_color(const std::string &url);
@@ -67,6 +74,26 @@ void process_texture_queue();// True when at least one decoded thumbnail is wait
 bool has_pending_textures();
 void clear_texture_cache();
 void ensure_cache_dir();
+
+// Memory diagnostics and LRU budget for decoded cover textures.
+struct TextureCacheStats
+{
+    size_t textures = 0;
+    size_t bytes = 0;
+    size_t colors = 0;
+    size_t palettes = 0;
+    size_t loading = 0;
+    size_t failed = 0;
+    size_t queued = 0;
+    int budget_mb = 64;
+};
+TextureCacheStats texture_cache_stats();
+void texture_cache_set_budget_mb(int mb);
+int texture_cache_budget_mb();
+// Main-thread frame boundary hooks: begin marks lookups/uploads as used this
+// frame; end evicts least-recently-used GL textures over the byte budget.
+void texture_cache_begin_frame();
+void texture_cache_end_frame();
 
 // Returns the local file path of a cached thumbnail, downloads if missing.
 std::string get_cached_thumbnail_path(const std::string &url);

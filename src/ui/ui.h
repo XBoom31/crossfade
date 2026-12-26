@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "types.h"
 #include "app_state.h"
@@ -239,6 +239,8 @@ void ui_set_search(AppState &state, const std::string &query);
 // a failed refresh) -- typing here starts a normal search. `width` is the
 // field width in pixels; pass 0 for a sensible default.
 void ui_home_search_field(AppState &state, float width = 0.0f);
+// True while the guest-home search field owns keyboard focus.
+bool ui_home_search_field_active();
 bool ui_open_external_url(const std::string &url);
 void ui_copy_to_clipboard(const std::string &text);
 // Floating search typeahead dropdown. Submitted after every other window so
@@ -255,9 +257,14 @@ void load_downloaded_tracks(AppState &state);
 // first; when `fetch_missing` is set, the rest are looked up through the
 // backend. Missing thumbnails are derived from the video id immediately.
 // Publishes `state.repaired_meta` for the main loop to apply to the play log.
-void start_download_metadata_repair(AppState &state, bool fetch_missing);
+// `fetch_albums` also runs the slowly paced, resumable album lookup pass
+// (manual repair only; automatic startup keeps it local/offline).
+void start_download_metadata_repair(AppState &state, bool fetch_missing,
+                                    bool fetch_albums = false);
 bool download_metadata_repair_running();
 void download_metadata_repair_progress(int &done, int &total, int &updated);
+bool download_album_repair_running();
+void download_album_repair_progress(int &done, int &total, int &updated);
 // Load the local-song index once. Stats/Studio need the on-disk paths
 // for "local:" ids that appear in the play log.
 void ensure_local_tracks_loaded(AppState &state);
@@ -311,6 +318,8 @@ void open_artist_from_track(AppState &state, const Track &track);
 void close_artist_view(AppState &state);
 // Split "A, B, C" credits into individual names (trimmed, deduplicated).
 std::vector<std::string> split_artist_names(const std::string &artist);
+// Canonical display form for artist lists: names joined with ", ".
+std::string ui_format_artists(const std::string &artist);
 // URLs found in a description, rendered as clickable links.
 std::vector<std::string> extract_urls(const std::string &text);
 void ui_draw_text_links(const std::string &text);
@@ -545,6 +554,12 @@ void draw_artists_panel(AppState &state);
 void draw_artist_panel(AppState &state);
 void draw_youtube_panel(AppState &state);
 void draw_studio_panel(AppState &state, MpvPlayer &player);
+// True while any custom Studio dialog (New/Open/Relink/Rename/Delete/Export/
+// Shortcuts) is open. Used by the app shell to keep global shortcuts out of
+// the workspace while a modal owns the keyboard.
+bool studio_modal_is_open();
+// True while waveform zoom/pan/scroll is settling after a Studio interaction.
+bool studio_ui_waveform_settling();
 void draw_bottom_bar(AppState &state, MpvPlayer &player);
 void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float height);
 // Song "About" card: metadata dialog shared by every track context menu.
@@ -571,6 +586,13 @@ bool lyrics_ui_marked_instrumental(const std::string &id);
 // frame, reset only by explicit seek/track/deck-swap/dataset epochs).
 double lyrics_visual_time(const AppState &state, const MpvPlayer &player);
 double lyrics_playback_time(const AppState &state, const MpvPlayer &player);
+// Optional cached per-second vocal-stem density for the current track's
+// cached AutoMix analysis, read-only. Returns nullptr when no cache exists.
+const std::vector<float> *lyrics_cached_vocal_density(const std::string &track_id);
+namespace lyrics_clock { struct InterludeDotsState; }
+// Optional CROSSFADE_LYRICS_DEBUG=1 telemetry for the shared dots decision.
+void lyrics_log_dots_telemetry(const std::string &track_id,
+                               const lyrics_clock::InterludeDotsState &state);
 int lyrics_active_line(const Lyrics &lyrics, const AppState &state, const MpvPlayer &player);
 struct LyricsProgressView
 {
@@ -606,4 +628,13 @@ void apply_horizontal_alpha_sweep(ImDrawList *draw_list, int v0, int v1,
 float ui_lyrics_smooth_sweep(std::uint64_t track_gen, std::uint64_t seek_epoch,
                              int line_index, int row_index, int span_id,
                              float target_x, float min_x, float max_x,
-                             float lag_floor_x, float dt);
+                             float lag_floor_x, float dt,
+                             double remaining_to_end_sec = -1.0);
+// Outgoing-verse finish sweep: continues from the row's existing sweep
+// position to the full row over finish_t (0..1), tracking layout changes while
+// the previous line scales/scrolls away.
+float ui_lyrics_handoff_sweep(std::uint64_t track_gen,
+                              std::uint64_t seek_epoch, int line_index,
+                              int row_index, int span_id, float row_x0,
+                              float row_x1, float feather_half,
+                              float finish_t);

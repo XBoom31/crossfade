@@ -33,6 +33,9 @@ void wb_sync_playlist(const std::string &name, const std::vector<Track> &tracks)
 // playlist's meta file.
 bool playlist_sync_enabled(const std::string &name);
 void set_playlist_sync(const std::string &name, bool enabled);
+// True while a queued/running sync job for this playlist is in flight. Used by
+// the Playlists header button to show its Syncing… spinner state.
+bool playlist_sync_in_progress(const std::string &name);
 // One-off manual push from a playlist's context menu. Unlike the automatic
 // mirror this ignores the "Sync to YouTube Music" master switch, so a single
 // playlist can be sent without turning continuous syncing on. It still needs

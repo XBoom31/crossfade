@@ -234,6 +234,75 @@ def test_webview2_cookie_map(failures):
           "still reads dict-style cookies", failures)
 
 
+def test_webview2_navigation_gate(failures):
+    """Only a session on the returned target origin counts as signed in.
+
+    The account chooser on accounts.google.com also has a
+    __Secure-3PAPISID cookie, but for the Google account domain. Accepting it
+    closed WebView2 before the user could finish logging in.
+    """
+    import importlib.util
+
+    helper = os.path.join(ROOT, "scripts", "crossfade-login-helper.py")
+    spec = importlib.util.spec_from_file_location("crossfade_login_helper_gate", helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    stale = {"__Secure-3PAPISID": "old"}
+    check(module._webview_login_ready_value(
+        "https://accounts.google.com/v3/signin/accountchooser", stale,
+        "__Secure-3PAPISID", "google") == "",
+        "account chooser cookies are not a YouTube Music session", failures)
+    check(module._webview_login_ready_value(
+        "https://accounts.google.com/music.youtube.com", stale,
+        "__Secure-3PAPISID", "google") == "",
+        "a target-looking path on the accounts host is ignored", failures)
+    check(module._webview_login_ready_value(
+        "https://music.youtube.com/", stale,
+        "__Secure-3PAPISID", "google") == "old",
+        "the returned music.youtube.com origin accepts the session", failures)
+    check(not module._webview_on_target(
+        "https://music.youtube.com.example.test/", "google"),
+        "a lookalike host is rejected", failures)
+    check(module._webview_login_ready_value(
+        "https://open.spotify.com/", {"sp_dc": "spotify-session"},
+        "sp_dc", "spotify") == "spotify-session",
+        "Spotify waits for the open.spotify.com origin", failures)
+
+
+def test_verify_cookie_map(failures):
+    """Candidate verification must not replace browser.json."""
+    root = tempfile.mkdtemp(prefix="crossfade-verify-map-")
+    old_env = os.environ.get("P100_CONFIG_DIR")
+    os.environ["P100_CONFIG_DIR"] = root
+    original = login.verify_auth_file
+    seen = {}
+
+    def fake_verify(path):
+        with open(path, encoding="utf-8") as f:
+            seen["auth"] = json.load(f)
+        return False, "signed out"
+
+    login.verify_auth_file = fake_verify
+    try:
+        ok, message = login.verify_cookie_map(
+            {"SAPISID": "s", "__Secure-3PAPISID": "p"})
+        check(not ok and "signed out" in message,
+              "verify_cookie_map reports a rejected candidate", failures)
+        check("__Secure-3PAPISID=p" in seen.get("auth", {}).get("cookie", ""),
+              "verify_cookie_map builds the browser auth payload", failures)
+        check(not os.path.exists(os.path.join(root, "browser.json")),
+              "verify_cookie_map leaves browser.json untouched", failures)
+        check(not [n for n in os.listdir(root) if n.startswith(".crossfade-auth-")],
+              "verify_cookie_map removes its temporary auth file", failures)
+    finally:
+        login.verify_auth_file = original
+        if old_env is None:
+            os.environ.pop("P100_CONFIG_DIR", None)
+        else:
+            os.environ["P100_CONFIG_DIR"] = old_env
+
+
 def test_chrome_lock_hint(failures):
     """yt-dlp #7271 gets an actionable message instead of a raw traceback."""
     import types
@@ -451,6 +520,8 @@ def main():
     test_atomic_install(failures)
     test_ytdlp_jar(failures)
     test_webview2_cookie_map(failures)
+    test_webview2_navigation_gate(failures)
+    test_verify_cookie_map(failures)
     test_chrome_lock_hint(failures)
     test_helper_cli(failures)
     test_system_python_not_shadowed(failures)

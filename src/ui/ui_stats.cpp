@@ -4,6 +4,7 @@
 #include "ui_icons.h"
 #include "ui_kbd.h"
 #include "ui_theme.h"
+#include "jokes.h"
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -330,7 +331,10 @@ void draw_stats_panel(AppState &state)
     }
     const float header_end_y_before = ImGui::GetCursorPosY();
     (void)header_end_y_before;
-    header("Listening Stats", "Your play counts over time", 0.0f);
+    const std::string stats_tagline =
+        jokes::pick("page|stats|" + std::to_string(ui_page_epoch()), "page_stats",
+                    jokes::kStatsTaglines);
+    header("Listening Stats", stats_tagline.c_str(), 0.0f);
     const float after_header_y = ImGui::GetCursorPosY();
     {
         // Sleek capsule segmented control right-aligned on the section title row
@@ -443,7 +447,10 @@ void draw_stats_panel(AppState &state)
     const double now = anim.now;
     if (st.total_plays == 0)
     {
-        ui_empty_state(UiIcon::Stats, "No plays recorded yet", "Listen to something and your stats will appear here");
+        ui_empty_state(
+            UiIcon::Stats, "No plays recorded yet",
+            jokes::pick("empty|stats|" + std::to_string(ui_page_epoch()),
+                        "empty_stats", jokes::kEmptyStats).c_str());
         return;
     }
 
@@ -765,6 +772,13 @@ void draw_stats_panel(AppState &state)
            (std::to_string(std::min((int)st.tracks.size(), 50)) + " tracks").c_str(), 0.74f);
 
     const int list_size = std::min((int)st.tracks.size(), 50);
+    bool stats_has_album = false;
+    for (int i = 0; i < list_size; ++i)
+        if (ui_track_has_album(st.tracks[(size_t)i]))
+        {
+            stats_has_album = true;
+            break;
+        }
     const int max_plays = st.plays.empty() ? 1 : st.plays.front();
     const std::string reveal_key = "stats:" + std::to_string(state.stats_period) + ":" +
                                    std::to_string(state.stats_week_offset);
@@ -780,6 +794,7 @@ void draw_stats_panel(AppState &state)
         TrackRowOptions opt;
         opt.show_rank = true;
         opt.rank = i + 1;
+        opt.show_album = stats_has_album;
         opt.show_duration = false;
         opt.show_plays = false;
         opt.art_size = ui_elem("list_thumb", 44.0f);

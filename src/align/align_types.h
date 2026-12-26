@@ -12,7 +12,7 @@
 namespace align
 {
 
-static constexpr int kCacheSchemaVersion = 2;
+static constexpr int kCacheSchemaVersion = 3;
 static constexpr int kAlignSampleRate = 16000;
 static constexpr double kMaxAudioSeconds = 30.0 * 60.0;
 

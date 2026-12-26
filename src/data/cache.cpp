@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -803,10 +804,125 @@ void merge_meta(std::unordered_map<std::string, Track> &map, const Track &t)
         m.duration_sec = t.duration_sec;
 }
 
+// Missing-album repair for downloaded tracks. Lookups are paced, capped by
+// consecutive failures and memoised on disk (including real "no album"
+// answers) so repeated repairs never hammer YouTube Music.
+struct AlbumLookupCacheEntry
+{
+    bool found = false;
+    std::string album;
+    std::string album_id;
+};
+
+std::atomic<bool> g_album_repair_running{false};
+std::atomic<int> g_album_repair_done{0};
+std::atomic<int> g_album_repair_total{0};
+std::atomic<int> g_album_repair_updated{0};
+
+std::string album_lookup_cache_path()
+{
+    return p100_config_path("album_lookup_cache.tsv");
+}
+
+std::string tsv_clean(std::string text)
+{
+    for (char &c : text)
+        if (c == '\t' || c == '\n' || c == '\r')
+            c = ' ';
+    return text;
+}
+
+void load_album_lookup_cache(std::unordered_map<std::string, AlbumLookupCacheEntry> &out)
+{
+    std::ifstream in(album_lookup_cache_path());
+    if (!in.good())
+        return;
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        const size_t t1 = line.find('\t');
+        const size_t t2 = t1 == std::string::npos ? t1 : line.find('\t', t1 + 1);
+        const size_t t3 = t2 == std::string::npos ? t2 : line.find('\t', t2 + 1);
+        if (t3 == std::string::npos)
+            continue;
+        const std::string id = line.substr(0, t1);
+        if (id.size() != 11)
+            continue;
+        const std::string status = line.substr(t1 + 1, t2 - t1 - 1);
+        AlbumLookupCacheEntry e;
+        e.found = status == "1";
+        e.album_id = line.substr(t2 + 1, t3 - t2 - 1);
+        e.album = line.substr(t3 + 1);
+        if (e.found && e.album.empty() && e.album_id.empty())
+            continue;
+        out[id] = std::move(e);
+    }
+}
+
+void note_album_lookup_result(const std::string &id, bool found,
+                              const std::string &album_id,
+                              const std::string &album)
+{
+    std::ofstream out(album_lookup_cache_path(), std::ios::app);
+    if (!out.good())
+        return;
+    out << id << '\t' << (found ? '1' : '0') << '\t' << tsv_clean(album_id) << '\t'
+        << tsv_clean(album) << '\n';
+}
+
+void merge_local_album_caches(std::unordered_map<std::string, Track> &meta)
+{
+    std::error_code ec;
+    const std::string album_dir = album_cache_dir();
+    if (std::filesystem::is_directory(album_dir, ec))
+    {
+        for (const auto &it : std::filesystem::directory_iterator(album_dir, ec))
+        {
+            if (ec)
+                break;
+            const std::string name = it.path().filename().string();
+            if (name.size() <= 5 || name.compare(name.size() - 5, 5, ".json") != 0)
+                continue;
+            Album album;
+            if (!load_album_cache(name.substr(0, name.size() - 5), album))
+                continue;
+            for (const Track &track : album.tracks)
+            {
+                Track t = track;
+                if (t.album.empty() && !album.title.empty())
+                    t.album = album.title;
+                if (t.album_id.empty() && !album.browse_id.empty())
+                    t.album_id = album.browse_id;
+                merge_meta(meta, t);
+            }
+        }
+    }
+    ec.clear();
+    const std::string artist_dir = artist_cache_dir();
+    if (std::filesystem::is_directory(artist_dir, ec))
+    {
+        for (const auto &it : std::filesystem::directory_iterator(artist_dir, ec))
+        {
+            if (ec)
+                break;
+            const std::string name = it.path().filename().string();
+            if (name.size() <= 5 || name.compare(name.size() - 5, 5, ".json") != 0)
+                continue;
+            ArtistInfo artist;
+            if (!load_artist_cache(name.substr(0, name.size() - 5), artist))
+                continue;
+            for (const Track &t : artist.songs)
+                merge_meta(meta, t);
+        }
+    }
+}
+
 void metadata_repair_worker(AppState *state, std::vector<PlayEvent> play_log,
                             std::vector<Track> liked, std::vector<Track> history,
                             std::vector<Track> queue, std::vector<Playlist> playlists,
-                            bool fetch_missing)
+                            bool fetch_missing, bool fetch_albums)
 {
     std::unordered_map<std::string, Track> meta;
     std::vector<std::string> unknown_ids;
@@ -832,6 +948,9 @@ void metadata_repair_worker(AppState *state, std::vector<PlayEvent> play_log,
     for (const Playlist &p : playlists)
         for (const Track &t : p.tracks)
             merge_meta(meta, t);
+    merge_local_album_caches(meta);
+    std::unordered_map<std::string, AlbumLookupCacheEntry> album_lookup_cache;
+    load_album_lookup_cache(album_lookup_cache);
 
     std::vector<Track> downloads = get_cached_tracks();
     int done = 0;
@@ -862,6 +981,16 @@ void metadata_repair_worker(AppState *state, std::vector<PlayEvent> play_log,
                 r.album_id = m.album_id;
             if (r.duration_sec == 0)
                 r.duration_sec = m.duration_sec;
+        }
+        if (r.album.empty())
+        {
+            auto lc = album_lookup_cache.find(t.id);
+            if (lc != album_lookup_cache.end() && lc->second.found)
+            {
+                r.album = lc->second.album;
+                if (r.album_id.empty())
+                    r.album_id = lc->second.album_id;
+            }
         }
         if (r.thumbnail_url.empty() && !local_media_id(t.id) && !t.id.empty())
             r.thumbnail_url = "https://img.youtube.com/vi/" + t.id + "/hqdefault.jpg";
@@ -904,8 +1033,11 @@ void metadata_repair_worker(AppState *state, std::vector<PlayEvent> play_log,
                 save_cached_track_metadata(r, path);
                 ++updated;
             }
+            if (library::available())
+                library::update_track(r);
         }
         meta[t.id] = r;
+        t = r;
         g_metadata_repair_done = ++done;
         if (state)
             state->repaint_requested = true;
@@ -946,6 +1078,96 @@ void metadata_repair_worker(AppState *state, std::vector<PlayEvent> play_log,
         }
     }
 
+    // Missing-album pass. Only the manual repair enables network lookups;
+    // each lookup is spaced out and definite "no album" answers are cached so
+    // a later repair continues from the next unexamined track instead of
+    // re-querying the same ones.
+    if (fetch_albums)
+    {
+        g_album_repair_running = true;
+        std::vector<std::size_t> missing_albums;
+        for (std::size_t i = 0; i < downloads.size(); ++i)
+        {
+            const Track &t = downloads[i];
+            if (!t.album.empty() || local_media_id(t.id) || t.id.size() != 11)
+                continue;
+            if (album_lookup_cache.find(t.id) != album_lookup_cache.end())
+                continue;
+            missing_albums.push_back(i);
+        }
+        g_album_repair_total = (int)missing_albums.size();
+        g_album_repair_done = 0;
+        int albums_found = 0;
+        int album_failures = 0;
+        bool album_network =
+            state && !state->settings.low_power && backend_running();
+        constexpr int kAlbumLookupGapMs = 5000;
+        for (std::size_t n = 0; n < missing_albums.size(); ++n)
+        {
+            if (!album_network || (state && state->settings.low_power) ||
+                !backend_running())
+                break;
+            Track &t = downloads[missing_albums[n]];
+            std::string album_id, album_name;
+            const AlbumLookupStatus status =
+                lookup_album_for_track(t.id, album_id, album_name);
+            if (status == AlbumLookupStatus::Found)
+            {
+                if (t.album.empty())
+                    t.album = album_name;
+                if (t.album_id.empty())
+                    t.album_id = album_id;
+                album_lookup_cache[t.id] =
+                    AlbumLookupCacheEntry{true, t.album, t.album_id};
+                note_album_lookup_result(t.id, true, t.album_id, t.album);
+                const std::string path = find_cached_audio_path(t.id);
+                if (!path.empty())
+                    save_cached_track_metadata(t, path);
+                if (library::available())
+                    library::update_track(t);
+                auto it = meta.find(t.id);
+                if (it != meta.end())
+                {
+                    it->second.album = t.album;
+                    it->second.album_id = t.album_id;
+                }
+                ++albums_found;
+                ++updated;
+                album_failures = 0;
+            }
+            else if (status == AlbumLookupStatus::NotFound)
+            {
+                album_lookup_cache[t.id] =
+                    AlbumLookupCacheEntry{false, std::string(), std::string()};
+                note_album_lookup_result(t.id, false, std::string(), std::string());
+                album_failures = 0;
+            }
+            else
+            {
+                ++album_failures;
+                if (album_failures >= 3)
+                    break;
+                g_album_repair_done = (int)(n + 1);
+                if (state)
+                    state->repaint_requested = true;
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(kAlbumLookupGapMs * 6));
+                continue;
+            }
+            g_album_repair_done = (int)(n + 1);
+            g_album_repair_updated = albums_found;
+            if (state)
+                state->repaint_requested = true;
+            if (n + 1 < missing_albums.size())
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(kAlbumLookupGapMs));
+        }
+        g_album_repair_updated = albums_found;
+        g_album_repair_running = false;
+        if (state)
+            state->repaint_requested = true;
+    }
+
     g_metadata_repair_done = total;
     auto result =
         std::make_shared<const std::unordered_map<std::string, Track>>(std::move(meta));
@@ -961,13 +1183,18 @@ void metadata_repair_worker(AppState *state, std::vector<PlayEvent> play_log,
 }
 } // namespace
 
-void start_download_metadata_repair(AppState &state, bool fetch_missing)
+void start_download_metadata_repair(AppState &state, bool fetch_missing,
+                                    bool fetch_albums)
 {
     if (g_metadata_repair_running.exchange(true))
         return;
     g_metadata_repair_done = 0;
     g_metadata_repair_total = 0;
     g_metadata_repair_updated = 0;
+    g_album_repair_running = false;
+    g_album_repair_done = 0;
+    g_album_repair_total = 0;
+    g_album_repair_updated = 0;
 
     // Snapshot UI-owned containers on the main thread.
     std::vector<PlayEvent> play_log = state.play_log;
@@ -979,10 +1206,12 @@ void start_download_metadata_repair(AppState &state, bool fetch_missing)
     tasks::spawn("download-metadata-repair",
                  [sp, play_log = std::move(play_log), liked = std::move(liked),
                   history = std::move(history), queue = std::move(queue),
-                  playlists = std::move(playlists), fetch_missing]() mutable {
+                  playlists = std::move(playlists), fetch_missing,
+                  fetch_albums]() mutable {
                      metadata_repair_worker(sp, std::move(play_log), std::move(liked),
                                             std::move(history), std::move(queue),
-                                            std::move(playlists), fetch_missing);
+                                            std::move(playlists), fetch_missing,
+                                            fetch_albums);
                  });
 }
 
@@ -996,4 +1225,16 @@ void download_metadata_repair_progress(int &done, int &total, int &updated)
     done = g_metadata_repair_done.load();
     total = g_metadata_repair_total.load();
     updated = g_metadata_repair_updated.load();
+}
+
+bool download_album_repair_running()
+{
+    return g_album_repair_running.load();
+}
+
+void download_album_repair_progress(int &done, int &total, int &updated)
+{
+    done = g_album_repair_done.load();
+    total = g_album_repair_total.load();
+    updated = g_album_repair_updated.load();
 }

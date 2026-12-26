@@ -669,6 +669,27 @@ std::string MpvPlayer::get_property_string(const std::string &name) const
     return out;
 }
 
+size_t MpvPlayer::cache_bytes() const
+{
+    if (!mpv.get())
+        return 0;
+    std::lock_guard<std::mutex> lock(prop_mutex);
+    mpv_node node{};
+    size_t bytes = 0;
+    if (mpv_get_property(mpv.get(), "demuxer-cache-state", MPV_FORMAT_NODE, &node) >= 0)
+    {
+        double v = 0.0;
+        const mpv_node *total = node_map_value(node, "total-bytes");
+        const mpv_node *fw = node_map_value(node, "fw-bytes");
+        if (total && node_number(*total, v) && v > 0.0)
+            bytes = (size_t)v;
+        else if (fw && node_number(*fw, v) && v > 0.0)
+            bytes = (size_t)v;
+        mpv_free_node_contents(&node);
+    }
+    return bytes;
+}
+
 bool MpvPlayer::set_property(const std::string &name, const std::string &value)
 {
     std::lock_guard<std::mutex> lock(prop_mutex);

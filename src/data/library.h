@@ -60,6 +60,7 @@ std::vector<PodcastShow> load_saved_podcasts();
 // Library search and diagnostics see the full collection even before the
 // Downloads tab is opened.
 void save_downloads(const std::vector<Track> &tracks);
+void update_track(const Track &t);
 long long download_count();
 
 // Local audio files the user added from disk (Studio / Library). The metadata

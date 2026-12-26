@@ -207,11 +207,13 @@ add_library(crossfade_align_core STATIC
     src/align/align_ctc.cpp
     src/align/align_fft.cpp
     src/align/align_onnx.cpp
+    src/align/align_onnx_info.cpp
     src/align/align_audio.cpp
     src/align/align_cache.cpp
     src/align/align_profile.cpp
     src/align/align_pipeline.cpp
     src/playback/automix.cpp
+    src/playback/automix_analyze.cpp
 )
 if(CROSSFADE_ENABLE_VOICE_DIARIZATION)
     target_sources(crossfade_align_core PRIVATE src/align/align_diarize.cpp)

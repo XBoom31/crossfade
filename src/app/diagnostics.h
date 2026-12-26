@@ -30,6 +30,10 @@ void mark(const char *name);
 
 // Supplies app/playback/settings context for the bundle. Called on demand.
 void set_context_provider(std::function<std::string()> provider);
+// Supplies the live frame profiler report (main thread; called on demand).
+void set_frame_profile_provider(std::function<std::string()> provider);
+// Supplies on-demand memory/cache counters (main thread; called on demand).
+void set_memory_provider(std::function<std::string()> provider);
 
 std::string bundle();
 // Writes the bundle to <config>/diagnostics-<timestamp>.txt.

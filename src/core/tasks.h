@@ -31,7 +31,11 @@ void shutdown();
 // Recent history for the diagnostics bundle. Useful names are supplied for
 // the important jobs; uncategorised work appears as "task".
 std::vector<Snapshot> snapshot();
+void set_history_enabled(bool enabled);
+
+// Currently running workers only (independent of history_enabled). Used by
+// frame-stall/context diagnostics without needing the completed-task ring.
+std::vector<Snapshot> active_snapshot();
 size_t active_count();
 uint64_t total_count();
-void set_history_enabled(bool enabled);
 } // namespace tasks

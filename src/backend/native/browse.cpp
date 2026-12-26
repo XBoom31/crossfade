@@ -23,6 +23,7 @@
 #include <mutex>
 #include <thread>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 // ----------------------------------------------------------------------
@@ -961,6 +962,16 @@ bool artist_songs(const std::string &browse_id, int offset, int count,
     return true;
 }
 
+// True when a YouTube Music browse/sign-in page contains the sign-in CTA.
+// Account pages (liked playlists, private playlists) return HTTP 200 with this
+// renderer when the stored cookies are stale instead of an HTTP 401.
+bool has_sign_in_prompt(const jsonv::Value &root)
+{
+    std::vector<const jsonv::Value *> found;
+    util::collect_renderer(root, "signInEndpoint", found);
+    return !found.empty();
+}
+
 // ------------------------------------------------------------------- playlist
 
 bool playlist(const std::string &playlist_id, std::string &json, std::string &error)
@@ -981,13 +992,17 @@ bool playlist(const std::string &playlist_id, std::string &json, std::string &er
     const jsonv::Value *header = find_renderer(reply.root, "musicResponsiveHeaderRenderer");
     if (!header)
     {
-        error = "Playlist not found";
+        error = has_sign_in_prompt(reply.root)
+                    ? "Sign in to YouTube Music to open this playlist"
+                    : "Playlist not found";
         return false;
     }
     const std::string title = header_title(*header);
     if (title.empty())
     {
-        error = "Playlist not found";
+        error = has_sign_in_prompt(reply.root)
+                    ? "Sign in to YouTube Music to open this playlist"
+                    : "Playlist not found";
         return false;
     }
     const std::vector<Part> second = runs_parts((*header)["secondSubtitle"]["runs"]);
@@ -1143,8 +1158,10 @@ std::string collect_home_rows(const jsonv::Value &root, std::size_t cap,
         Row t;
         if (!util::parse_row(*r, t))
             continue;
-        // Live radios / station rows have no length; they are not songs.
-        if (t.duration <= 0)
+        // Some home shelves (Song mixes) omit the row runtime but still carry
+        // real song metadata (album/artist); the C++ side hydrates missing
+        // durations. Live radios / station rows have no album metadata at all.
+        if (t.duration <= 0 && t.album.empty() && t.album_id.empty())
             continue;
         bool dup = false;
         for (const Row &seen : rows)
@@ -1200,6 +1217,11 @@ std::string collect_home_rows(const jsonv::Value &root, std::size_t cap,
             continue;
         t.title = trim(runs_text((*card)["title"]["runs"]));
         if (t.title.empty())
+            continue;
+        // Song mixes already carry the proper album-backed rows; don't repeat
+        // the same song as a video card from "Listen again".
+        if (std::any_of(rows.begin(), rows.end(),
+                        [&](const Row &seen) { return seen.title == t.title; }))
             continue;
         // Live stations ("... Radio", "... Station", "... 24/7") are video
         // cards with no duration and never play like a song. Drop them from
@@ -1782,6 +1804,11 @@ bool library_playlists(std::string &json, std::string &error)
     std::vector<const jsonv::Value *> rows;
     collect_all(reply.root, "musicTwoRowItemRenderer", rows);
     collect_all(reply.root, "musicResponsiveListItemRenderer", rows);
+    if (rows.empty() && has_sign_in_prompt(reply.root))
+    {
+        error = "Sign in to YouTube Music to see your playlists";
+        return false;
+    }
 
     std::string out = "[";
     bool first = true;
@@ -3892,9 +3919,662 @@ bool song_about(const std::string &video_id, std::string &json, std::string &err
         return false;
     }
     // Fast path only: title/description/views from the player response. Likes
-    // and comments come from the separate yt-dlp extras pass so the card can
-    // open immediately.
+    // and comments come from the native watch-next /song_extras pass so the
+    // card can open immediately.
     return fetch_meta(video_id, json, error);
+}
+
+// ------------------------------------------------------------------ chapters
+// Chapters and About extras all come from the same watch-next response. The
+// Python backend needed yt-dlp for these two commands (the only ones keeping
+// the main worker busy during normal playback), so parse them natively from
+// the WEB next page instead.
+
+namespace
+{
+std::string next_text(const jsonv::Value &v)
+{
+    if (!v.is_object())
+        return {};
+    std::string s = v.str("simpleText");
+    if (s.empty())
+        s = runs_text(v["runs"]);
+    if (s.empty())
+        s = v.str("content");
+    return trim(s);
+}
+
+double json_number_value(const jsonv::Value &v)
+{
+    if (v.is_number())
+        return v.as_double();
+    if (v.is_string())
+        return std::atof(v.as_string().c_str());
+    return 0.0;
+}
+
+std::string format_chapter_time(double seconds)
+{
+    if (!(seconds > 0.0))
+        return "0";
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%.3f", seconds);
+    std::string s(buf);
+    while (s.size() > 1 && s.back() == '0')
+        s.pop_back();
+    if (!s.empty() && s.back() == '.')
+        s.pop_back();
+    return s.empty() ? "0" : s;
+}
+
+int month_number(const std::string &token)
+{
+    static const char *months[] = {"jan", "feb", "mar", "apr", "may", "jun",
+                                   "jul", "aug", "sep", "oct", "nov", "dec"};
+    if (token.size() < 3)
+        return 0;
+    for (int i = 0; i < 12; ++i)
+        if (token.compare(0, 3, months[i]) == 0)
+            return i + 1;
+    return 0;
+}
+
+std::string date_to_yyyymmdd(const std::string &raw)
+{
+    const std::string s = trim(raw);
+    if (s.size() >= 10 && s[4] == '-' && s[7] == '-' &&
+        std::isdigit((unsigned char)s[0]) && std::isdigit((unsigned char)s[1]) &&
+        std::isdigit((unsigned char)s[2]) && std::isdigit((unsigned char)s[3]) &&
+        std::isdigit((unsigned char)s[5]) && std::isdigit((unsigned char)s[6]) &&
+        std::isdigit((unsigned char)s[8]) && std::isdigit((unsigned char)s[9]))
+    {
+        std::string out;
+        for (int i = 0; i < 10; ++i)
+            if (s[(size_t)i] != '-')
+                out += s[(size_t)i];
+        return out;
+    }
+    std::vector<std::string> tokens;
+    std::string cur;
+    for (unsigned char c : s)
+    {
+        if (std::isalpha(c) || std::isdigit(c))
+            cur.push_back((char)std::tolower(c));
+        else if (!cur.empty())
+        {
+            tokens.push_back(cur);
+            cur.clear();
+        }
+    }
+    if (!cur.empty())
+        tokens.push_back(cur);
+    int month = 0, day = 0, year = 0;
+    for (const std::string &tok : tokens)
+    {
+        if (month == 0)
+        {
+            const int m = month_number(tok);
+            if (m != 0)
+            {
+                month = m;
+                continue;
+            }
+        }
+        const bool digits =
+            !tok.empty() &&
+            std::all_of(tok.begin(), tok.end(),
+                        [](unsigned char c) { return std::isdigit(c); });
+        if (!digits)
+            continue;
+        if (tok.size() >= 4 && year == 0)
+            year = std::atoi(tok.c_str());
+        else if (day == 0)
+            day = std::atoi(tok.c_str());
+    }
+    if (month <= 0 || day <= 0 || year <= 1900)
+        return {};
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%04d%02d%02d", year, month, day);
+    return buf;
+}
+
+std::string upload_date_from_next(const jsonv::Value &root)
+{
+    std::vector<const jsonv::Value *> primary;
+    util::collect_renderer(root, "videoPrimaryInfoRenderer", primary);
+    for (const jsonv::Value *node : primary)
+    {
+        const std::string date = date_to_yyyymmdd(next_text((*node)["dateText"]));
+        if (!date.empty())
+            return date;
+    }
+    std::vector<const jsonv::Value *> dates;
+    util::collect_renderer(root, "dateText", dates);
+    for (const jsonv::Value *node : dates)
+    {
+        const std::string date = date_to_yyyymmdd(next_text(*node));
+        if (!date.empty())
+            return date;
+    }
+    return {};
+}
+
+std::string like_count_from_label(const std::string &label)
+{
+    std::string low;
+    low.reserve(label.size());
+    for (unsigned char c : label)
+        low.push_back((char)std::tolower(c));
+    const std::size_t pos = low.find("along with ");
+    if (pos == std::string::npos)
+        return {};
+    std::string digits;
+    for (std::size_t i = pos + 11; i < label.size(); ++i)
+    {
+        const char c = label[i];
+        if (c >= '0' && c <= '9')
+            digits += c;
+        else if (c == ',' && !digits.empty())
+            continue;
+        else
+            break;
+    }
+    return digits;
+}
+
+void scan_like_node(const jsonv::Value &v, std::string &exact, std::string &fallback)
+{
+    if (!exact.empty())
+        return;
+    if (v.is_object())
+    {
+        for (const auto &kv : v.members())
+        {
+            if ((kv.first == "accessibilityText" || kv.first == "label") &&
+                kv.second.is_string())
+            {
+                const std::string n = like_count_from_label(kv.second.as_string());
+                if (!n.empty())
+                {
+                    exact = n;
+                    return;
+                }
+            }
+            if ((kv.first == "title" || kv.first == "likes") &&
+                kv.second.is_string() && fallback.empty() &&
+                kv.second.as_string().find_first_of("0123456789") != std::string::npos)
+                fallback = kv.second.as_string();
+            scan_like_node(kv.second, exact, fallback);
+            if (!exact.empty())
+                return;
+        }
+    }
+    else if (v.is_array())
+    {
+        for (std::size_t i = 0; i < v.size(); ++i)
+        {
+            scan_like_node(v.at(i), exact, fallback);
+            if (!exact.empty())
+                return;
+        }
+    }
+}
+
+std::string like_count_from_next(const jsonv::Value &root)
+{
+    std::vector<const jsonv::Value *> nodes;
+    util::collect_renderer(root, "likeButtonViewModel", nodes);
+    if (nodes.empty())
+        util::collect_renderer(root, "likeButtonRenderer", nodes);
+    std::string fallback;
+    for (const jsonv::Value *node : nodes)
+    {
+        std::string exact;
+        scan_like_node(*node, exact, fallback);
+        if (!exact.empty())
+            return exact;
+    }
+    return fallback;
+}
+
+bool find_continuation_item_token(const jsonv::Value &v, std::string &token)
+{
+    if (v.is_object())
+    {
+        const jsonv::Value &item = v["continuationItemRenderer"];
+        if (item.is_object())
+        {
+            token = item["continuationEndpoint"]["continuationCommand"].str("token");
+            if (token.empty())
+                token = item["button"]["buttonRenderer"]["command"]
+                            ["continuationCommand"]
+                                .str("token");
+            if (!token.empty())
+                return true;
+        }
+        for (const auto &kv : v.members())
+            if (find_continuation_item_token(kv.second, token))
+                return true;
+    }
+    else if (v.is_array())
+    {
+        for (std::size_t i = 0; i < v.size(); ++i)
+            if (find_continuation_item_token(v.at(i), token))
+                return true;
+    }
+    return false;
+}
+
+bool find_comments_token(const jsonv::Value &v, std::string &token)
+{
+    if (v.is_object())
+    {
+        if (v.str("sectionIdentifier") == "comment-item-section")
+            if (find_continuation_item_token(v, token))
+                return true;
+        for (const auto &kv : v.members())
+            if (find_comments_token(kv.second, token))
+                return true;
+    }
+    else if (v.is_array())
+    {
+        for (std::size_t i = 0; i < v.size(); ++i)
+            if (find_comments_token(v.at(i), token))
+                return true;
+    }
+    return false;
+}
+
+std::string comment_threads_next_token(const jsonv::Value &root)
+{
+    std::string token;
+    std::function<bool(const jsonv::Value &)> walk = [&](const jsonv::Value &v) -> bool {
+        if (v.is_object())
+        {
+            const jsonv::Value &items = v["continuationItems"];
+            if (items.is_array() && items.size() > 0)
+            {
+                bool has_thread = false;
+                for (std::size_t i = 0; i < items.size(); ++i)
+                    if (items.at(i)["commentThreadRenderer"].is_object())
+                    {
+                        has_thread = true;
+                        break;
+                    }
+                if (has_thread)
+                {
+                    const jsonv::Value &last = items.at(items.size() - 1);
+                    const jsonv::Value &cont = last["continuationItemRenderer"];
+                    if (cont.is_object())
+                    {
+                        token = cont["continuationEndpoint"]["continuationCommand"]
+                                    .str("token");
+                        if (token.empty())
+                            token = cont["button"]["buttonRenderer"]["command"]
+                                        ["continuationCommand"]
+                                            .str("token");
+                    }
+                    return true;
+                }
+            }
+            for (const auto &kv : v.members())
+                if (kv.first != "continuationItems" && walk(kv.second))
+                    return true;
+        }
+        else if (v.is_array())
+        {
+            for (std::size_t i = 0; i < v.size(); ++i)
+                if (walk(v.at(i)))
+                    return true;
+        }
+        return false;
+    };
+    walk(root);
+    return token;
+}
+
+std::string clip_utf8(const std::string &s, std::size_t max_chars)
+{
+    std::size_t chars = 0;
+    for (std::size_t i = 0; i < s.size();)
+    {
+        if (chars >= max_chars)
+            return s.substr(0, i);
+        const unsigned char c = (unsigned char)s[i];
+        std::size_t len = 1;
+        if ((c & 0xE0) == 0xC0)
+            len = 2;
+        else if ((c & 0xF0) == 0xE0)
+            len = 3;
+        else if ((c & 0xF8) == 0xF0)
+            len = 4;
+        if (i + len > s.size())
+            len = 1;
+        i += len;
+        ++chars;
+    }
+    return s;
+}
+
+struct NativeComment
+{
+    std::string id;
+    std::string parent;
+    std::string author;
+    std::string avatar;
+    std::string text;
+    std::string likes;
+    std::string when;
+};
+
+struct CommentThreadRef
+{
+    std::string comment_id;
+    std::string replies_token;
+};
+
+void collect_comment_reply_refs(const jsonv::Value &root,
+                                std::vector<CommentThreadRef> &out)
+{
+    std::function<void(const jsonv::Value &)> walk = [&](const jsonv::Value &v) {
+        if (v.is_object())
+        {
+            const jsonv::Value &thread = v["commentThreadRenderer"];
+            if (thread.is_object())
+            {
+                const std::string id =
+                    thread["commentViewModel"]["commentViewModel"].str("commentId");
+                std::string token;
+                const jsonv::Value &contents =
+                    thread["replies"]["commentRepliesRenderer"]["contents"];
+                if (contents.is_array())
+                    for (std::size_t i = 0; i < contents.size(); ++i)
+                    {
+                        const jsonv::Value &item = contents.at(i)["continuationItemRenderer"];
+                        if (!item.is_object())
+                            continue;
+                        token = item["continuationEndpoint"]["continuationCommand"]
+                                    .str("token");
+                        if (token.empty())
+                            token = item["button"]["buttonRenderer"]["command"]
+                                        ["continuationCommand"]
+                                            .str("token");
+                        if (!token.empty())
+                            break;
+                    }
+                if (!id.empty() && !token.empty())
+                    out.push_back({id, std::move(token)});
+            }
+            for (const auto &kv : v.members())
+                walk(kv.second);
+        }
+        else if (v.is_array())
+        {
+            for (std::size_t i = 0; i < v.size(); ++i)
+                walk(v.at(i));
+        }
+    };
+    walk(root);
+}
+
+void append_comment_entities(const jsonv::Value &root,
+                             std::vector<NativeComment> &out,
+                             std::unordered_set<std::string> &seen,
+                             std::size_t max_comments)
+{
+    const jsonv::Value &mutations =
+        root["frameworkUpdates"]["entityBatchUpdate"]["mutations"];
+    if (!mutations.is_array())
+        return;
+    for (std::size_t i = 0; i < mutations.size() && out.size() < max_comments; ++i)
+    {
+        const jsonv::Value &payload =
+            mutations.at(i)["payload"]["commentEntityPayload"];
+        if (!payload.is_object())
+            continue;
+        const jsonv::Value &props = payload["properties"];
+        if (props["replyLevel"].as_int(0) > 0)
+            continue;
+        NativeComment c;
+        c.id = props.str("commentId");
+        if (c.id.empty() || !seen.insert(c.id).second)
+            continue;
+        c.author = payload["author"].str("displayName");
+        c.avatar = payload["author"].str("avatarThumbnailUrl");
+        c.text = clip_utf8(props["content"].str("content"), 400);
+        c.when = props.str("publishedTime");
+        c.likes = payload["toolbar"].str("likeCountNotliked");
+        if (c.likes.empty())
+            c.likes = payload["toolbar"].str("likeCountLiked");
+        out.push_back(std::move(c));
+    }
+}
+
+void append_reply_entities(const jsonv::Value &root, const std::string &parent_id,
+                           std::vector<NativeComment> &out,
+                           std::unordered_set<std::string> &seen,
+                           std::size_t max_replies)
+{
+    const jsonv::Value &mutations =
+        root["frameworkUpdates"]["entityBatchUpdate"]["mutations"];
+    if (!mutations.is_array())
+        return;
+    std::size_t added = 0;
+    for (std::size_t i = 0; i < mutations.size() && added < max_replies; ++i)
+    {
+        const jsonv::Value &payload =
+            mutations.at(i)["payload"]["commentEntityPayload"];
+        if (!payload.is_object())
+            continue;
+        const jsonv::Value &props = payload["properties"];
+        if (props["replyLevel"].as_int(0) <= 0)
+            continue;
+        NativeComment c;
+        c.id = props.str("commentId");
+        if (c.id.empty() || !seen.insert(c.id).second)
+            continue;
+        c.parent = parent_id;
+        c.author = payload["author"].str("displayName");
+        c.avatar = payload["author"].str("avatarThumbnailUrl");
+        c.text = clip_utf8(props["content"].str("content"), 400);
+        c.when = props.str("publishedTime");
+        c.likes = payload["toolbar"].str("likeCountNotliked");
+        if (c.likes.empty())
+            c.likes = payload["toolbar"].str("likeCountLiked");
+        out.push_back(std::move(c));
+        ++added;
+    }
+}
+
+bool parse_chapter_renderer(const jsonv::Value &r, double &start_sec,
+                            std::string &title)
+{
+    if (!r.is_object())
+        return false;
+    const std::string t = next_text(r["title"]);
+    if (t.empty())
+        return false;
+    double ms = json_number_value(r["timeRangeStartMillis"]);
+    if (ms <= 0.0)
+        ms = json_number_value(r["timeRangeStartSeconds"]) * 1000.0;
+    if (ms < 0.0)
+        ms = 0.0;
+    start_sec = ms / 1000.0;
+    title = t;
+    return true;
+}
+
+bool parse_macro_marker(const jsonv::Value &r, double &start_sec, std::string &title)
+{
+    if (!r.is_object())
+        return false;
+    const std::string t = next_text(r["title"]);
+    if (t.empty())
+        return false;
+    double seconds = 0.0;
+    const jsonv::Value &we = r["onTap"]["watchEndpoint"];
+    if (we.is_object())
+        seconds = json_number_value(we["startTimeSeconds"]);
+    if (seconds <= 0.0)
+        seconds = parse_duration(next_text(r["timeDescription"]));
+    if (seconds < 0.0)
+        seconds = 0.0;
+    start_sec = seconds;
+    title = t;
+    return true;
+}
+} // namespace
+
+bool chapters(const std::string &video_id, std::string &json, std::string &error)
+{
+    if (video_id.size() != 11)
+    {
+        error = "Missing video_id";
+        return false;
+    }
+    std::string raw;
+    if (!watch_next(video_id, raw, error))
+        return false;
+    jsonv::Value root;
+    std::string parse_error;
+    if (!jsonv::Value::parse(raw, root, parse_error))
+    {
+        error = "chapters json: " + parse_error;
+        return false;
+    }
+
+    struct Entry
+    {
+        double time = 0.0;
+        std::string title;
+    };
+    std::vector<Entry> entries;
+    std::vector<const jsonv::Value *> renderers;
+    util::collect_renderer(root, "chapterRenderer", renderers);
+    for (const jsonv::Value *r : renderers)
+    {
+        Entry e;
+        if (parse_chapter_renderer(*r, e.time, e.title))
+            entries.push_back(std::move(e));
+    }
+    if (entries.empty())
+    {
+        std::vector<const jsonv::Value *> items;
+        util::collect_renderer(root, "macroMarkersListItemRenderer", items);
+        for (const jsonv::Value *r : items)
+        {
+            Entry e;
+            if (parse_macro_marker(*r, e.time, e.title))
+                entries.push_back(std::move(e));
+        }
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        if (a.time != b.time)
+            return a.time < b.time;
+        return a.title < b.title;
+    });
+    std::vector<Entry> unique;
+    for (Entry &e : entries)
+    {
+        if (!unique.empty() && unique.back().time == e.time &&
+            unique.back().title == e.title)
+            continue;
+        unique.push_back(std::move(e));
+    }
+
+    std::string out = "{\"chapters\":[";
+    for (std::size_t i = 0; i < unique.size(); ++i)
+    {
+        if (i)
+            out += ",";
+        out += "{\"time\":" + format_chapter_time(unique[i].time) +
+               ",\"title\":\"" + escape(unique[i].title) + "\"}";
+    }
+    out += "]}";
+    json = std::move(out);
+    return true;
+}
+
+bool song_extras(const std::string &video_id, std::string &json,
+                 std::string &error)
+{
+    if (video_id.size() != 11)
+    {
+        error = "Missing video_id";
+        return false;
+    }
+    std::string raw;
+    if (!watch_next(video_id, raw, error))
+        return false;
+    jsonv::Value root;
+    std::string parse_error;
+    if (!jsonv::Value::parse(raw, root, parse_error))
+    {
+        error = "song_extras json: " + parse_error;
+        return false;
+    }
+
+    const std::string likes = like_count_from_next(root);
+    const std::string upload_date = upload_date_from_next(root);
+    std::vector<NativeComment> comments;
+    std::vector<CommentThreadRef> reply_refs;
+    std::unordered_set<std::string> seen;
+    std::string token;
+    find_comments_token(root, token);
+    for (int page = 0; page < 3 && !token.empty() && comments.size() < 50; ++page)
+    {
+        std::string page_raw;
+        std::string page_error;
+        if (!watch_next_continuation(token, page_raw, page_error))
+            break;
+        jsonv::Value page_root;
+        if (!jsonv::Value::parse(page_raw, page_root, parse_error))
+            break;
+        const std::size_t before = comments.size();
+        collect_comment_reply_refs(page_root, reply_refs);
+        append_comment_entities(page_root, comments, seen, 50);
+        const std::string next = comment_threads_next_token(page_root);
+        if (next.empty() || next == token)
+            break;
+        if (comments.size() == before && page >= 1)
+            break;
+        token = next;
+    }
+    // Match the About panel's initial reply preview: two replies for the first
+    // few top-level comments. Kept bounded so song_extras stays one quick pass.
+    const std::size_t reply_threads = std::min<std::size_t>(5, reply_refs.size());
+    for (std::size_t i = 0; i < reply_threads; ++i)
+    {
+        if (reply_refs[i].comment_id.empty() || reply_refs[i].replies_token.empty())
+            continue;
+        std::string reply_raw;
+        std::string reply_error;
+        if (!watch_next_continuation(reply_refs[i].replies_token, reply_raw, reply_error))
+            continue;
+        jsonv::Value reply_root;
+        if (!jsonv::Value::parse(reply_raw, reply_root, parse_error))
+            continue;
+        append_reply_entities(reply_root, reply_refs[i].comment_id, comments, seen, 2);
+    }
+
+    std::string out = "{\"likes\":\"" + escape(likes) + "\",\"upload_date\":\"" +
+                      escape(upload_date) + "\",\"comments\":[";
+    for (std::size_t i = 0; i < comments.size(); ++i)
+    {
+        const NativeComment &c = comments[i];
+        if (i)
+            out += ",";
+        out += "{\"id\":\"" + escape(c.id) +
+               "\",\"parent\":\"" + escape(c.parent) +
+               "\",\"author\":\"" + escape(c.author) +
+               "\",\"avatar\":\"" + escape(c.avatar) +
+               "\",\"text\":\"" + escape(c.text) +
+               "\",\"likes\":\"" + escape(c.likes) +
+               "\",\"when\":\"" + escape(c.when) + "\"}";
+    }
+    out += "]}";
+    json = std::move(out);
+    return true;
 }
 
 bool prefetch_urls(const std::vector<std::string> &video_ids, std::string &json,

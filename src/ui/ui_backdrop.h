@@ -1,6 +1,7 @@
 #pragma once
 #include "imgui.h"
 #include <GL/gl.h>
+#include <cstddef>
 #include <string>
 
 struct AppState;
@@ -125,3 +126,16 @@ void ui_hero_blur_clear();
 void ui_immersive_blur_request(const std::string &url);
 GLuint ui_immersive_blur_texture(const std::string &url);
 bool ui_immersive_blur_size(const std::string &url, int &w, int &h);
+
+// On-demand memory accounting for the diagnostics bundle.
+struct BackdropMemoryStats
+{
+    size_t hero_textures = 0;
+    size_t hero_bytes = 0;
+    size_t immersive_textures = 0;
+    size_t immersive_bytes = 0;
+    size_t popup_textures = 0;
+    size_t popup_bytes = 0;
+    size_t graveyard_textures = 0;
+};
+BackdropMemoryStats ui_backdrop_memory_stats();

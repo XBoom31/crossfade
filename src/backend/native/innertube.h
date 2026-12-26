@@ -95,6 +95,9 @@ bool search_artists(const std::string &query, int limit, std::string &json,
 bool fetch_meta(const std::string &video_id, std::string &json, std::string &error);
 // Raw WEB watch-next page (likes, comments continuation) for the About panel.
 bool watch_next(const std::string &video_id, std::string &json, std::string &error);
+// Follow-up page for a comments continuation token from watch_next().
+bool watch_next_continuation(const std::string &continuation, std::string &json,
+                             std::string &error);
 
 // Resolve a muxed video + audio pair from the same VISIONOS player reply.
 // Produces {"video":"...","audio":"..."} (audio omitted for progressive

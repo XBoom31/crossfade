@@ -12,6 +12,7 @@
 #include "studio_project.h"
 #include "sync_governor.h"
 #include "sync_queue.h"
+#include "tasks.h"
 #include "ytdlp.h"
 #include "local_audio.h"
 
@@ -146,13 +147,16 @@ std::unordered_map<std::string, Job> g_sched_jobs;
 syncgov::State g_gov_state;
 syncgov::Config g_gov_cfg;
 syncgov::Snapshot g_gov_snapshot;
+std::mutex g_gov_mutex;
+std::atomic<bool> g_gov_scan_inflight{false};
 double g_gov_last_poll = 0.0;
 std::string g_gov_reason = "Idle";
 double g_last_upnext_scan = 0.0;
 double g_last_backfill_scan = 0.0;
 std::string g_upnext_sig;
-int g_stats_synced = 0;
-int g_stats_total = 0;
+std::atomic<int> g_stats_synced{0};
+std::atomic<int> g_stats_total{0};
+std::atomic<bool> g_stats_scan_inflight{false};
 std::string g_stats_cache_dir;
 
 double now_seconds()
@@ -236,7 +240,7 @@ bool studio_has_manual_lyrics(const std::string &track_id)
         if (!load_song_project(item.first, project))
             continue;
         for (const LyricLine &line : project.lyrics)
-            if (!line.text.empty())
+            if (!line.text.empty() && !studio_text_is_section_header(line.text))
             {
                 result = true;
                 break;
@@ -342,8 +346,12 @@ std::string lrc_text_from_studio(const SongProject &project)
     std::string out;
     for (const LyricLine &line : project.lyrics)
     {
+        if (studio_text_is_section_header(line.text))
+            continue;
         int start_ms = -1;
-        if (!line.cue_id.empty())
+        if (line.start_sec >= 0.0)
+            start_ms = (int)std::lround(line.start_sec * 1000.0);
+        else if (!line.cue_id.empty())
         {
             for (const auto &cue : project.cues)
                 if (cue.id == line.cue_id)
@@ -1507,6 +1515,45 @@ void maybe_auto_sync(AppState &state)
     auto snap = std::atomic_load(&state.lyrics);
     if (!snap || snap->track_id != track_id)
         return;
+    if (power::low_power())
+    {
+        // Low-power mode intentionally runs the UI at a coarse frame cadence.
+        // Auto-synced word/syllable timings need a 60 FPS sweep to look right,
+        // so show the normal provider lyrics instead and keep AI alignment
+        // paused/disabled for the session.
+        if (snap->lyrics.auto_synced)
+        {
+            std::shared_ptr<const LyricsView> normal;
+            if (g_state.previous_lyrics &&
+                g_state.previous_lyrics->track_id == track_id)
+            {
+                normal = g_state.previous_lyrics;
+            }
+            else
+            {
+                auto view = std::make_shared<LyricsView>(*snap);
+                view->lyrics.auto_synced = false;
+                view->lyrics.is_line_only = true;
+                view->lyrics.has_real_end_times = false;
+                for (RichLyricLine &rl : view->lyrics.rich)
+                {
+                    rl.words.clear();
+                    rl.bg_words.clear();
+                    rl.has_real_end_times = false;
+                }
+                normal = std::move(view);
+            }
+            if (normal)
+            {
+                std::atomic_store(&state.lyrics, normal);
+                g_state.applied = false;
+                state.repaint_requested = true;
+            }
+        }
+        // Re-evaluate when low power is switched off.
+        watch.view = nullptr;
+        return;
+    }
     if (watch.view.get() == snap.get())
         return;
     watch.view = snap;
@@ -1514,8 +1561,6 @@ void maybe_auto_sync(AppState &state)
     const Lyrics &lx = snap->lyrics;
     if (!lx.ok || lx.none || lx.lines.empty() || lx.auto_synced)
         return;
-    if (power::low_power())
-        return; // AI background features stay off on low power
     const std::string cache_dir = align::default_align_cache_dir();
     if (align::is_prefer_original(cache_dir, track_id))
         return;
@@ -1870,14 +1915,22 @@ void refresh_sync_stats(AppState &state, double now)
     static double last = 0.0;
     static std::string last_dir;
     const std::string dir = align::default_align_cache_dir();
-    if (now - last < 5.0 && dir == last_dir)
+    // The scan reads ~800 cache files. Never do that on the main thread: it
+    // measured ~90 ms every 5 s with a populated cache, showing up as periodic
+    // 60 FPS hitches. Refresh lazily in the background and only when stale.
+    if (now - last < 15.0 && dir == last_dir)
+        return;
+    if (g_stats_scan_inflight.exchange(true))
         return;
     last = now;
     last_dir = dir;
-    std::unordered_set<std::string> library;
+
+    std::vector<std::string> library_vec;
+    library_vec.reserve(state.downloaded_tracks.size() + state.liked_tracks.size() +
+                        state.playback_history.size());
     auto add_id = [&](const std::string &id) {
         if (!id.empty())
-            library.insert(id);
+            library_vec.push_back(id);
     };
     for (const Track &t : state.downloaded_tracks)
         add_id(t.id);
@@ -1885,41 +1938,99 @@ void refresh_sync_stats(AppState &state, double now)
         add_id(t.id);
     for (const Track &t : state.playback_history)
         add_id(t.id);
-    std::unordered_set<std::string> synced;
-    std::error_code ec;
-    const std::filesystem::path lyrics_dir = std::filesystem::path(dir) / "lyrics";
-    if (std::filesystem::is_directory(lyrics_dir, ec))
-    {
-        for (const auto &it : std::filesystem::directory_iterator(lyrics_dir, ec))
+
+    tasks::spawn("sync-stats", [dir, library_vec = std::move(library_vec)]() {
+        std::unordered_set<std::string> library;
+        library.reserve(library_vec.size());
+        for (const std::string &id : library_vec)
+            library.insert(id);
+        std::unordered_set<std::string> synced;
+        std::error_code ec;
+        const std::filesystem::path lyrics_dir = std::filesystem::path(dir) / "lyrics";
+        if (std::filesystem::is_directory(lyrics_dir, ec))
         {
-            if (ec)
-                break;
-            if (!it.is_regular_file(ec))
-                continue;
-            const std::string name = it.path().filename().string();
-            if (name.size() < 9 || name.compare(name.size() - 9, 9, ".lrc.json") != 0)
-                continue;
-            const std::string txt = read_file_text(it.path().string());
-            const size_t pos = txt.find("\"track_id\":\"");
-            if (pos == std::string::npos)
-                continue;
-            const size_t b = pos + 12;
-            const size_t e = txt.find('"', b);
-            if (e == std::string::npos)
-                continue;
-            const std::string tid = txt.substr(b, e - b);
-            if (library.empty() || library.count(tid))
-                synced.insert(tid);
+            for (const auto &it : std::filesystem::directory_iterator(lyrics_dir, ec))
+            {
+                if (ec)
+                    break;
+                if (!it.is_regular_file(ec))
+                    continue;
+                const std::string name = it.path().filename().string();
+                if (name.size() < 9 || name.compare(name.size() - 9, 9, ".lrc.json") != 0)
+                    continue;
+                // track_id is the third field near the start of the JSON; only
+                // read a small prefix instead of whole 10-50 KB timing files.
+                std::ifstream in(it.path(), std::ios::binary);
+                char buf[512];
+                in.read(buf, sizeof(buf));
+                const std::streamsize n = in.gcount();
+                if (n <= 0)
+                    continue;
+                const std::string txt(buf, (size_t)n);
+                const size_t pos = txt.find("\"track_id\":\"");
+                if (pos == std::string::npos)
+                    continue;
+                const size_t b = pos + 12;
+                const size_t e = txt.find('"', b);
+                if (e == std::string::npos)
+                    continue;
+                const std::string tid = txt.substr(b, e - b);
+                if (library.empty() || library.count(tid))
+                    synced.insert(tid);
+            }
         }
-    }
-    g_stats_total = (int)library.size();
-    g_stats_synced = (int)synced.size();
-    if (g_stats_total == 0)
-        g_stats_total = g_stats_synced;
+        int total = (int)library.size();
+        const int synced_count = (int)synced.size();
+        if (total == 0)
+            total = synced_count;
+        g_stats_total.store(total, std::memory_order_relaxed);
+        g_stats_synced.store(synced_count, std::memory_order_relaxed);
+        g_stats_scan_inflight.store(false, std::memory_order_release);
+    });
 }
 
 void scheduler_tick(AppState &state, double now)
 {
+    // Turning Auto-Sync or AutoMix off must also free any ONNX helper process
+    // already running for that feature instead of letting it finish in the
+    // background. Manual jobs (auto_started == false) are left alone.
+    std::vector<std::pair<std::string, std::string>> drop_keys;
+    bool cancel_disabled = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const bool auto_sync_on = state.settings.auto_sync_mode > 0;
+        const bool automix_on = state.settings.automix_enabled;
+        auto disabled_job = [&](const Job &job) {
+            return (job.kind == 0 && !auto_sync_on) ||
+                   (job.kind == 1 && !automix_on);
+        };
+        for (auto it = g_sched_jobs.begin(); it != g_sched_jobs.end();)
+        {
+            if (disabled_job(it->second))
+            {
+                drop_keys.emplace_back(it->second.track_id, it->second.cache_key);
+                it = g_sched_jobs.erase(it);
+            }
+            else
+                ++it;
+        }
+        if (g_state.pending_valid && disabled_job(g_state.pending))
+        {
+            drop_keys.emplace_back(g_state.pending.track_id, g_state.pending.cache_key);
+            g_state.pending_valid = false;
+        }
+        if (g_state.live.started && !g_state.live.done &&
+            g_state.live.job.auto_started && disabled_job(g_state.live.job))
+        {
+            g_state.live.job.requeue_on_cancel = false;
+            cancel_disabled = true;
+        }
+    }
+    for (const auto &key : drop_keys)
+        g_sched.remove_key(key.first, key.second);
+    if (cancel_disabled)
+        cancel();
+
     const bool low_power = power::low_power();
     if (low_power)
     {
@@ -1941,10 +2052,36 @@ void scheduler_tick(AppState &state, double now)
     const syncgov::Config cfg = governor_config(state.settings);
     if (g_gov_last_poll <= 0.0 || now - g_gov_last_poll >= 2.5)
     {
-        g_gov_last_poll = now;
-        g_gov_cfg = cfg;
-        g_gov_snapshot = syncgov::collect_snapshot(
-            syncgov::runtime(), g_gov_cfg, std::max(0, state.settings.auto_sync_device_id), now);
+        if (!g_gov_scan_inflight.exchange(true))
+        {
+            g_gov_last_poll = now;
+            const int device_id = std::max(0, state.settings.auto_sync_device_id);
+            {
+                std::lock_guard<std::mutex> lock(g_gov_mutex);
+                g_gov_cfg = cfg;
+            }
+            // DXGI adapter/memory queries, process scans and shell state
+            // queries can cost several ms (sometimes much more on a busy GPU
+            // driver). Keep the main loop timing-clean and collect off-thread;
+            // the current/next scheduler tick uses the fresh snapshot.
+            tasks::spawn("sync-governor", [cfg, device_id, now]() {
+                const syncgov::Snapshot snap =
+                    syncgov::collect_snapshot(syncgov::runtime(), cfg, device_id, now);
+                {
+                    std::lock_guard<std::mutex> lock(g_gov_mutex);
+                    g_gov_cfg = cfg;
+                    g_gov_snapshot = snap;
+                }
+                g_gov_scan_inflight.store(false, std::memory_order_release);
+            });
+        }
+    }
+    syncgov::Config gov_cfg;
+    syncgov::Snapshot gov_snapshot;
+    {
+        std::lock_guard<std::mutex> lock(g_gov_mutex);
+        gov_cfg = g_gov_cfg;
+        gov_snapshot = g_gov_snapshot;
     }
 
     // Inspect current job.
@@ -1965,14 +2102,14 @@ void scheduler_tick(AppState &state, double now)
     if (live_auto)
     {
         const syncgov::Decision d = syncgov::evaluate(
-            g_gov_cfg, g_gov_state, g_gov_snapshot, false,
+            gov_cfg, g_gov_state, gov_snapshot, false,
             live_tier == (int)syncsched::Tier::Backfill);
         if (d != syncgov::Decision::Allow)
         {
             g_gov_reason = syncgov::reason_label(d);
-            if (!g_gov_snapshot.blocked_process.empty() &&
+            if (!gov_snapshot.blocked_process.empty() &&
                 d == syncgov::Decision::PausedGame)
-                g_gov_reason += " (" + g_gov_snapshot.blocked_process + ")";
+                g_gov_reason += " (" + gov_snapshot.blocked_process + ")";
             // Terminate the helper cleanly (no SuspendThread/SIGSTOP) and
             // requeue so the LRU stem cache lets it resume when calm.
             {
@@ -2001,14 +2138,14 @@ void scheduler_tick(AppState &state, double now)
         return;
     }
     const bool tier3 = item.tier == syncsched::Tier::Backfill;
-    const syncgov::Decision d = syncgov::evaluate(g_gov_cfg, g_gov_state,
-                                                   g_gov_snapshot, false, tier3);
+    const syncgov::Decision d = syncgov::evaluate(gov_cfg, g_gov_state,
+                                                   gov_snapshot, false, tier3);
     if (d != syncgov::Decision::Allow)
     {
         g_gov_reason = syncgov::reason_label(d);
-        if (!g_gov_snapshot.blocked_process.empty() &&
+        if (!gov_snapshot.blocked_process.empty() &&
             d == syncgov::Decision::PausedGame)
-            g_gov_reason += " (" + g_gov_snapshot.blocked_process + ")";
+            g_gov_reason += " (" + gov_snapshot.blocked_process + ")";
         return;
     }
     syncsched::QueueItem popped;
@@ -2125,7 +2262,10 @@ void poll(AppState &state)
                                                 align::audio_fingerprint(done_job.audio_path),
                                                 done_job.cache_key);
                 const bool publish =
-                    !done_job.auto_started || state.current_track_id == done_job.track_id;
+                    (!done_job.auto_started ||
+                     state.current_track_id == done_job.track_id) &&
+                    !(power::low_power() && done_job.auto_started &&
+                      done_job.kind == 0);
                 if (publish)
                 {
                     std::string err;
@@ -2233,7 +2373,8 @@ std::string status_line(AppState &state)
         reason = "Off";
     char buf[160];
     std::snprintf(buf, sizeof(buf), "%d / %d synced \xC2\xB7 %s",
-                  g_stats_synced, g_stats_total, reason.c_str());
+                  g_stats_synced.load(std::memory_order_relaxed),
+                  g_stats_total.load(std::memory_order_relaxed), reason.c_str());
     return buf;
 }
 
@@ -2315,24 +2456,27 @@ inspector::AutosyncSnapshot inspector_snapshot(AppState &state)
     }
     s.paused_one_hour = is_pause_one_hour_active();
     s.pause_remaining_sec = pause_remaining_seconds();
-    s.synced = g_stats_synced;
-    s.total = g_stats_total;
+    s.synced = g_stats_synced.load(std::memory_order_relaxed);
+    s.total = g_stats_total.load(std::memory_order_relaxed);
     s.governor_reason = g_gov_reason.empty() ? "Idle" : g_gov_reason;
     if (s.paused_one_hour)
         s.governor_reason = "Paused (Pause 1h)";
     else if (!s.enabled)
         s.governor_reason = "Off";
-    s.game_blocked = g_gov_snapshot.game_blocked;
-    s.blocked_process = g_gov_snapshot.blocked_process;
-    s.on_battery = g_gov_snapshot.on_battery;
-    s.battery_saver = g_gov_snapshot.battery_saver;
-    s.foreground_fullscreen = g_gov_snapshot.foreground_fullscreen_other;
-    s.system_busy = g_gov_snapshot.system_busy;
-    s.cpu_pct = g_gov_snapshot.cpu_load_pct;
-    s.gpu_pct = g_gov_snapshot.gpu_load_pct;
-    s.idle_sec = g_gov_snapshot.idle_seconds;
-    s.free_vram_mb = g_gov_snapshot.free_vram_mb;
-    s.total_vram_mb = g_gov_snapshot.total_vram_mb;
+    {
+        std::lock_guard<std::mutex> lock(g_gov_mutex);
+        s.game_blocked = g_gov_snapshot.game_blocked;
+        s.blocked_process = g_gov_snapshot.blocked_process;
+        s.on_battery = g_gov_snapshot.on_battery;
+        s.battery_saver = g_gov_snapshot.battery_saver;
+        s.foreground_fullscreen = g_gov_snapshot.foreground_fullscreen_other;
+        s.system_busy = g_gov_snapshot.system_busy;
+        s.cpu_pct = g_gov_snapshot.cpu_load_pct;
+        s.gpu_pct = g_gov_snapshot.gpu_load_pct;
+        s.idle_sec = g_gov_snapshot.idle_seconds;
+        s.free_vram_mb = g_gov_snapshot.free_vram_mb;
+        s.total_vram_mb = g_gov_snapshot.total_vram_mb;
+    }
     s.helper_path = helper_path();
     s.ep = state.settings.auto_sync_ep == 1 ? "cpu"
            : state.settings.auto_sync_ep == 2 ? "dml"

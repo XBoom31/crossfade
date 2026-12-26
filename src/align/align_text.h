@@ -99,4 +99,9 @@ void sanitize_line_timings(std::vector<LineTiming> &lines);
 void round_timings_to_centiseconds(std::vector<LineTiming> &lines);
 void sanitize_and_round_timings(std::vector<LineTiming> &lines);
 
+// Final guard for line-anchored alignment: keep provider line boundaries and
+// clamp every word/syllable inside them. Unanchored lines are left untouched.
+void clamp_timings_to_anchors(std::vector<LineTiming> &lines,
+                              const std::vector<RawLyricLine> &raw_lines);
+
 } // namespace align

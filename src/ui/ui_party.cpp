@@ -8,6 +8,7 @@
 #include "ui_layout.h"
 #include "ui_notify.h"
 #include "ui_theme.h"
+#include "jokes.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -247,6 +248,14 @@ void draw_stopped_hero(AppState &state, const PartyAnim &a, const PartyStatus &s
     dl->AddText(g_ui_fonts.body, sub_base * m.text_scale,
                 ImVec2(centred_x(g_ui_fonts.body, sub_base, sub_draw), sub_y),
                 ui_with_alpha(ui_text_dim_u32(), 0.92f * t), sub_draw.c_str());
+    const std::string party_tagline =
+        jokes::pick("page|party|" + std::to_string(ui_page_epoch()), "page_party",
+                    jokes::kPartyTaglines);
+    const std::string tag_draw =
+        ui_ellipsize(g_ui_fonts.body, sub_base, party_tagline, text_w);
+    dl->AddText(g_ui_fonts.body, sub_base * m.text_scale,
+                ImVec2(centred_x(g_ui_fonts.body, sub_base, tag_draw), sub_y + sub_line),
+                ui_with_alpha(ui_text_muted_u32(), 0.78f * t), tag_draw.c_str());
 
     // Meta chips, packed from the left (or centred above the buttons when the
     // artwork sits on top).
@@ -449,7 +458,8 @@ void draw_running_hero(AppState &state, const PartyAnim &a, const PartyStatus &s
     const float sub_y = title_y + title_line + 3.0f * m.layout_scale;
     const float sub_base = 15.0f;
     const float sub_line = sub_base * m.text_scale * 1.30f;
-    const float url_y = sub_y + sub_line + 3.0f * m.layout_scale;
+    const float tag_y = sub_y + sub_line + 1.0f * m.layout_scale;
+    const float url_y = tag_y + sub_line + 2.0f * m.layout_scale;
     const float chips_y = url_y + sub_line + m.space_3;
     const float btn_h = m.button_h;
     const float btn_y = origin.y + hero_h - pad - btn_h + lift;
@@ -486,6 +496,14 @@ void draw_running_hero(AppState &state, const PartyAnim &a, const PartyStatus &s
     dl->AddText(g_ui_fonts.body, sub_base * m.text_scale,
                 ImVec2(centred_x(g_ui_fonts.body, sub_base, sub_draw), sub_y),
                 ui_with_alpha(ui_text_dim_u32(), 0.92f * t), sub_draw.c_str());
+    const std::string party_tagline =
+        jokes::pick("page|party|" + std::to_string(ui_page_epoch()), "page_party",
+                    jokes::kPartyTaglines);
+    const std::string tag_draw =
+        ui_ellipsize(g_ui_fonts.body, sub_base, party_tagline, text_w);
+    dl->AddText(g_ui_fonts.body, sub_base * m.text_scale,
+                ImVec2(centred_x(g_ui_fonts.body, sub_base, tag_draw), tag_y),
+                ui_with_alpha(ui_text_muted_u32(), 0.78f * t), tag_draw.c_str());
 
     const std::string url_draw =
         ui_ellipsize(g_ui_fonts.body, 13.0f, st.url, text_w);
@@ -634,7 +652,8 @@ void draw_pending_requests(AppState &state, const PartyAnim &a)
         dl->AddText(g_ui_fonts.medium, 17.0f * m.text_scale, ImVec2(text_x, title_y),
                     ui_with_alpha(ui_text_u32(), rt), title.c_str());
 
-        std::string sub = p.artist.empty() ? "Unknown artist" : p.artist;
+        std::string sub = p.artist.empty() ? "Unknown artist"
+                                            : ui_format_artists(p.artist);
         if (!p.by.empty())
             sub += "  \xC2\xB7  " + p.by;
         if (p.duration_sec > 0)
@@ -723,7 +742,8 @@ void draw_guest_queue(AppState &state, const PartyAnim &a)
         dl->AddText(g_ui_fonts.medium, 16.0f * m.text_scale, ImVec2(text_x, title_y),
                     ui_with_alpha(ui_text_u32(), rt), title.c_str());
 
-        std::string sub = t.artist.empty() ? "Unknown artist" : t.artist;
+        std::string sub = t.artist.empty() ? "Unknown artist"
+                                            : ui_format_artists(t.artist);
         if (!t.requested_by.empty())
             sub += "  \xC2\xB7  " + t.requested_by;
         sub = ui_ellipsize(g_ui_fonts.body, 13.0f, sub, text_w);
@@ -760,6 +780,8 @@ void draw_how_it_works(const PartyAnim &a)
     party_help("3. Approve requests if you want, or let them join Up Next automatically.");
     party_help("4. Guests can tap any song in Up next to play it next. Settings > Party can also give them play/pause and skip buttons.");
     party_help("5. Press P any time to reopen this page. Ending the party invalidates every guest link.");
+    party_help(jokes::pick("party_help|tip|" + std::to_string(ui_page_epoch()),
+                        "party_help", jokes::kPartyLines).c_str());
     ImGui::PopStyleVar();
 }
 

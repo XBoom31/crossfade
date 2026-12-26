@@ -27,6 +27,31 @@ std::thread wb_thread;
 // Master switch: account mutations stay local unless the user opts in.
 std::atomic<bool> g_wb_enabled{false};
 
+// Playlist names with queued/running mirror jobs. Refcounted so rapid edits
+// coalesce into one visible "Syncing…" state until the last job finishes.
+std::mutex g_playlist_sync_status_mutex;
+std::map<std::string, int> g_playlist_sync_pending;
+
+void playlist_sync_begin(const std::string &name)
+{
+    if (name.empty())
+        return;
+    std::lock_guard<std::mutex> lock(g_playlist_sync_status_mutex);
+    ++g_playlist_sync_pending[name];
+}
+
+void playlist_sync_end(const std::string &name)
+{
+    if (name.empty())
+        return;
+    std::lock_guard<std::mutex> lock(g_playlist_sync_status_mutex);
+    auto it = g_playlist_sync_pending.find(name);
+    if (it == g_playlist_sync_pending.end())
+        return;
+    if (--it->second <= 0)
+        g_playlist_sync_pending.erase(it);
+}
+
 void writeback_worker()
 {
     for (;;)
@@ -273,6 +298,15 @@ void set_playlist_sync(const std::string &name, bool enabled)
     meta_set_sync(name, enabled);
 }
 
+bool playlist_sync_in_progress(const std::string &name)
+{
+    if (name.empty())
+        return false;
+    std::lock_guard<std::mutex> lock(g_playlist_sync_status_mutex);
+    auto it = g_playlist_sync_pending.find(name);
+    return it != g_playlist_sync_pending.end() && it->second > 0;
+}
+
 void start_writeback_worker()
 {
     std::lock_guard<std::mutex> lock(wb_mutex);
@@ -333,14 +367,28 @@ void wb_sync_playlist(const std::string &name, const std::vector<Track> &tracks)
 {
     if (name.empty() || !g_wb_enabled.load() || !playlist_sync_enabled(name))
         return;
-    writeback_enqueue([name, tracks] { (void)sync_playlist(name, tracks); });
+    playlist_sync_begin(name);
+    writeback_enqueue([name, tracks] {
+        struct SyncDone
+        {
+            std::string name;
+            ~SyncDone() { playlist_sync_end(name); }
+        } done{name};
+        (void)sync_playlist(name, tracks);
+    });
 }
 
 void wb_push_playlist(const std::string &name, const std::vector<Track> &tracks)
 {
     if (name.empty())
         return;
+    playlist_sync_begin(name);
     writeback_enqueue([name, tracks] {
+        struct SyncDone
+        {
+            std::string name;
+            ~SyncDone() { playlist_sync_end(name); }
+        } done{name};
         if (backend_is_guest())
         {
             ui_notify(UiNotifyType::Error, "Not signed in",

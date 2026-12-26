@@ -508,6 +508,11 @@ struct AppState
     // while keeping the current song playing. Consumed by the main loop.
     bool radio_queue_apply_requested = false;
     int current_track_index = -1;
+    // Which saved playlist supplied the active playback source. Used to match
+    // the highlighted row by occurrence index so duplicate entries in one
+    // playlist never highlight every copy of the song.
+    std::string playing_playlist_name;
+    std::string playing_youtube_playlist_id;
     Tab pre_queue_tab = Tab::Home;
 
     // Listen-time accounting: a play is only counted after 10s of actual

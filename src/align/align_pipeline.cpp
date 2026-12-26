@@ -330,20 +330,34 @@ void clamp_word_to_energy(WordTiming &word, const std::vector<float> &rms,
 }
 
 void apply_energy_and_syllables(LineTiming &line, const std::vector<float> &rms,
-                                double hop_sec, float threshold, double duration)
+                                double hop_sec, float threshold, double duration,
+                                bool preserve_anchor, double anchor_start = -1.0,
+                                double anchor_end = -1.0)
 {
-    double prev_end = 0.0;
+    const bool bounded = preserve_anchor && anchor_end > anchor_start;
+    const double lo = bounded ? std::clamp(anchor_start, 0.0, duration) : 0.0;
+    const double hi = bounded ? std::clamp(anchor_end, lo, duration) : duration;
+    double prev_end = lo;
     for (WordTiming &word : line.words)
     {
-        word.start_sec = std::clamp(word.start_sec, 0.0, duration);
-        word.end_sec = std::clamp(word.end_sec, 0.0, duration);
+        word.start_sec = std::clamp(word.start_sec, lo, hi);
+        word.end_sec = std::clamp(word.end_sec, lo, hi);
         if (word.end_sec <= word.start_sec)
-            word.end_sec = std::min(duration, word.start_sec + 0.05);
+            word.end_sec = std::min(hi, word.start_sec + 0.05);
+        if (word.end_sec <= word.start_sec)
+        {
+            word.start_sec = std::max(lo, hi - 0.01);
+            word.end_sec = hi;
+        }
         if (word.start_sec < prev_end)
-            word.start_sec = std::min(prev_end, std::max(0.0, word.end_sec - 0.01));
+            word.start_sec = std::min(prev_end, std::max(lo, word.end_sec - 0.01));
         clamp_word_to_energy(word, rms, hop_sec, threshold, 0.05);
+        // Energy clamping normally only shrinks a word; keep it inside the
+        // provider anchor even on degenerate float edges.
+        word.start_sec = std::clamp(word.start_sec, lo, hi);
+        word.end_sec = std::clamp(word.end_sec, lo, hi);
         if (word.end_sec <= word.start_sec)
-            word.end_sec = word.start_sec + 0.01;
+            word.end_sec = std::min(hi, word.start_sec + 0.01);
         // Re-derive syllable fallbacks inside the clamped word span.
         if (!word.syllables.empty())
         {
@@ -358,15 +372,63 @@ void apply_energy_and_syllables(LineTiming &line, const std::vector<float> &rms,
             fill_missing_syllables(word, word.start_sec, word.end_sec);
             // Clamp syllable starts/ends back to the word bounds.
             normalize_syllable_spans(word.syllables, word.start_sec, word.end_sec);
+            for (SyllableTiming &s : word.syllables)
+            {
+                s.start_sec = std::clamp(s.start_sec, word.start_sec, word.end_sec);
+                s.end_sec = std::clamp(s.end_sec, std::max(s.start_sec, word.start_sec),
+                                       word.end_sec);
+            }
         }
         prev_end = word.end_sec;
     }
-    if (!line.words.empty())
+    if (!line.words.empty() && !bounded)
     {
         line.start_ms = (int)std::lround(line.words.front().start_sec * 1000.0);
         line.end_ms = (int)std::lround(line.words.back().end_sec * 1000.0);
         if (line.end_ms < line.start_ms)
             line.end_ms = line.start_ms;
+    }
+}
+
+// Trim leading/trailing silence inside an anchored line before decoding. This
+// keeps EDM drops and long instrumental gaps from becoming part of the CTC
+// window while preserving every interior pause.
+void trim_anchor_window(const std::vector<float> &rms, double hop_sec,
+                        float threshold, double line_start, double line_end,
+                        double &win_start, double &win_end)
+{
+    win_start = line_start;
+    win_end = line_end;
+    if (rms.empty() || hop_sec <= 0.0 || threshold <= 0.0f || line_end <= line_start)
+        return;
+    const int n = (int)rms.size();
+    int i0 = std::clamp((int)std::floor(line_start / hop_sec + 1e-6), 0, n - 1);
+    int i1 = std::clamp((int)std::floor((line_end - 1e-4) / hop_sec + 1e-6), i0, n - 1);
+    int first_active = -1;
+    int last_active = -1;
+    for (int i = i0; i <= i1; ++i)
+        if (rms[(size_t)i] >= threshold)
+        {
+            first_active = i;
+            break;
+        }
+    for (int i = i1; i >= i0; --i)
+        if (rms[(size_t)i] >= threshold)
+        {
+            last_active = i;
+            break;
+        }
+    if (first_active < 0 || last_active < first_active)
+        return;
+    constexpr double kLeadPadSec = 0.30;
+    constexpr double kTailPadSec = 0.35;
+    const double trimmed_start = std::max(line_start, first_active * hop_sec - kLeadPadSec);
+    const double trimmed_end =
+        std::min(line_end, (last_active + 1) * hop_sec + kTailPadSec);
+    if (trimmed_end - trimmed_start >= std::min(0.15, line_end - line_start))
+    {
+        win_start = trimmed_start;
+        win_end = trimmed_end;
     }
 }
 
@@ -459,11 +521,21 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
 
     int work_done = 0;
     int work_total = -1;
+    std::vector<double> anchor_window_end(nlines, duration);
     std::vector<float> chroma_dummy;
     (void)chroma_dummy;
     if (use_anchors)
     {
-        // Align each anchored line inside a padded window around its LRC span.
+        // Provider line timestamps are authoritative. Align each line in its
+        // own chunk, trimmed of leading/trailing silence so drops and echoes
+        // cannot pull words outside the provider span.
+        float peak = 0.0f;
+        for (float v : rms)
+            peak = std::max(peak, v);
+        const float anchor_threshold =
+            peak > 1e-5f ? std::max(0.002f, peak * 0.035f) : 0.0f;
+        const double hop_sec =
+            hop_samples > 0 ? (double)hop_samples / (double)kAlignSampleRate : 0.01;
         work_total = (int)nlines;
         for (size_t li = 0; li < nlines; ++li)
         {
@@ -474,54 +546,26 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
                 continue;
             }
             const RawLyricLine &rl = raw_lines[li];
-            double line_start = rl.start_ms / 1000.0;
-            double line_end = rl.end_ms > rl.start_ms ? rl.end_ms / 1000.0
-                                                       : line_start + 4.0;
-            double win_start = std::max(0.0, line_start - 1.5);
-            double win_end = std::min(duration, line_end + 1.5);
-            // Keep the padded window from swallowing a neighbouring line.
-            double prev_end = 0.0;
-            for (size_t pj = li; pj-- > 0;)
-            {
-                if (prepared.lines[pj].filtered || prepared.lines[pj].tokens.empty())
-                    continue;
-                if (raw_lines[pj].start_ms >= 0)
-                    prev_end = raw_lines[pj].end_ms > raw_lines[pj].start_ms
-                                   ? raw_lines[pj].end_ms / 1000.0
-                                   : raw_lines[pj].start_ms / 1000.0 + 4.0;
-                break;
-            }
-            double next_start = duration;
-            for (size_t nj = li + 1; nj < nlines; ++nj)
-            {
-                if (prepared.lines[nj].filtered || prepared.lines[nj].tokens.empty())
-                    continue;
-                if (raw_lines[nj].start_ms >= 0)
-                    next_start = raw_lines[nj].start_ms / 1000.0;
-                break;
-            }
-            if (prev_end > 0.0 && prev_end <= line_start)
-                win_start = std::max(win_start, std::min(line_start, prev_end - 0.05));
-            if (prev_end > 0.0)
-                win_start = std::max(win_start, prev_end - 0.05);
-            if (next_start > line_start)
-                win_end = std::min(win_end, std::max(line_end + 0.05, next_start + 0.15));
-            // Keep padded windows strictly non-decreasing: a broken/short
-            // neighbouring anchor must never let this line align before the
-            // previous line's end or collapse its own window.
-            if (line_start < prev_end)
-                line_start = prev_end;
-            if (line_end < line_start)
-                line_end = line_start;
-            win_start = std::clamp(win_start, 0.0, std::max(0.0, duration - 0.05));
-            win_end = std::clamp(win_end, win_start + 0.05, duration);
+            const double line_start = std::clamp(rl.start_ms / 1000.0, 0.0, duration);
+            const double raw_end =
+                rl.end_ms > rl.start_ms ? rl.end_ms / 1000.0 : line_start + 4.0;
+            const double line_end = std::clamp(raw_end, line_start, duration);
+            double content_start = line_start;
+            double content_end = line_end;
+            trim_anchor_window(rms, hop_sec, anchor_threshold, line_start, line_end,
+                               content_start, content_end);
+            constexpr double kContextSec = 0.08;
+            double win_start = std::max(0.0, content_start - kContextSec);
+            double win_end = std::min(duration, content_end + kContextSec);
             if (win_end <= win_start)
                 win_end = std::min(duration, win_start + 0.05);
-            std::vector<FrameRow> frames;
+            anchor_window_end[li] = win_end;
+            std::vector<FrameRow> window_frames;
             int local_done = 0;
             int local_total = 0;
             if (!run_emissions_window(samples, win_start, win_end, model,
-                                      vocab.size, frames, local_done, local_total, error))
+                                      vocab.size, window_frames, local_done, local_total,
+                                      error))
                 return false;
             std::vector<int> target_ids;
             std::vector<const PreparedToken *> sources;
@@ -530,6 +574,16 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
                 target_ids.push_back(t.id);
                 sources.push_back(&t);
             }
+            // Crop context frames back to the provider span. If the span is too
+            // short for the token stream, keep the context frames and rely on
+            // the hard token clamp below.
+            std::vector<FrameRow> frames;
+            frames.reserve(window_frames.size());
+            for (const FrameRow &fr : window_frames)
+                if (fr.center >= line_start - 1e-6 && fr.center <= line_end + 1e-6)
+                    frames.push_back(fr);
+            if ((int)frames.size() < ctc_min_frames(target_ids))
+                frames = std::move(window_frames);
             std::vector<double> starts, ends;
             if (!align_frames(frames, target_ids, vocab.blank_id, vocab.star_id,
                               starts, ends, error))
@@ -547,8 +601,10 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
                 auto &words = char_times[(size_t)src.line_idx];
                 if ((size_t)src.word_idx >= words.size())
                     continue;
+                const double ts = std::clamp(starts[k], line_start, line_end);
+                const double te = std::clamp(ends[k], ts, line_end);
                 words[(size_t)src.word_idx].push_back(
-                    {src.char_start_byte, src.char_end_byte, starts[k], ends[k]});
+                    {src.char_start_byte, src.char_end_byte, ts, te});
             }
             ++work_done;
             progress.emit("Aligning lyrics",
@@ -631,6 +687,8 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
             continue;
 
         // Determine line-level fallback bounds for words without tokens.
+        const bool anchored_line =
+            use_anchors && rl.start_ms >= 0 && rl.end_ms > rl.start_ms;
         double anchor_start = rl.start_ms >= 0 ? rl.start_ms / 1000.0 : -1.0;
         double anchor_end = rl.end_ms > rl.start_ms ? rl.end_ms / 1000.0 : -1.0;
         if (anchor_start < 0.0)
@@ -645,8 +703,16 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
             if (anchor_start < 0.0)
                 anchor_start = 0.0;
         }
+        // For anchored lines the energy-trimmed decode end is tighter than a
+        // provider span that runs to the next line's timestamp across a drop.
+        double anchor_fill_end = anchor_end;
+        if (anchored_line)
+            anchor_fill_end =
+                std::clamp(anchor_window_end[li], anchor_start, anchor_end);
         if (anchor_end <= anchor_start)
             anchor_end = anchor_start + std::max(0.5, 0.03 * (double)std::max<size_t>(1, pl.words.size()));
+        if (anchor_fill_end <= anchor_start)
+            anchor_fill_end = anchor_end;
 
         double prev_word_end = anchor_start;
         std::vector<int> valid_words;
@@ -665,6 +731,11 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
                 ws = std::min(ws, ct.start_sec);
                 we = std::max(we, ct.end_sec);
                 have_time = true;
+            }
+            if (have_time && anchored_line)
+            {
+                ws = std::clamp(ws, anchor_start, anchor_fill_end);
+                we = std::clamp(we, ws, anchor_fill_end);
             }
             if (!have_time || !(we > ws))
             {
@@ -714,7 +785,7 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
             if (w.end_sec > w.start_sec)
                 line_last_valid_end = std::max(line_last_valid_end, w.end_sec);
         if (line_last_valid_end < 0.0)
-            line_last_valid_end = anchor_end;
+            line_last_valid_end = anchored_line ? anchor_fill_end : anchor_end;
         bool in_missing_run = false;
         for (size_t wi = 0; wi < lt.words.size(); ++wi)
         {
@@ -737,7 +808,9 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
             if (run_end <= run_start + 1e-3)
             {
                 run_start = anchor_start;
-                run_end = std::max(anchor_end, run_start + 0.05 * (double)lt.words.size());
+                run_end = std::min(anchor_end,
+                                   std::max(anchor_fill_end,
+                                            run_start + 0.05 * (double)lt.words.size()));
             }
             // Collect the contiguous missing run's weight.
             size_t run_end_idx = wi;
@@ -771,7 +844,8 @@ bool align_all_lines(const std::vector<RawLyricLine> &raw_lines,
         const float threshold = peak > 1e-5f ? std::max(0.002f, peak * 0.035f) : 0.0f;
         const double hop_sec = hop_samples > 0 ? (double)hop_samples / (double)kAlignSampleRate
                                                : 0.01;
-        apply_energy_and_syllables(lt, rms, hop_sec, threshold, duration);
+        apply_energy_and_syllables(lt, rms, hop_sec, threshold, duration,
+                                   anchored_line, anchor_start, anchor_fill_end);
         for (WordTiming &w : lt.words)
             if (w.syllables.empty())
                 fill_missing_syllables(w, w.start_sec, w.end_sec);
@@ -900,6 +974,8 @@ bool align_backing_parts(const std::vector<RawLyricLine> &raw_lines,
         const size_t li = origin[j];
         LineTiming &lt = line_timings[li];
         const RawLyricLine &rl = raw_lines[li];
+        const bool anchored_line =
+            bg_anchors && rl.start_ms >= 0 && rl.end_ms > rl.start_ms;
         lt.bg_text = bg_raw[j].text;
         lt.bg_words = bg_timings[j].words;
         if (rl.bg_candidate)
@@ -910,10 +986,17 @@ bool align_backing_parts(const std::vector<RawLyricLine> &raw_lines,
                 lt.words = bg_timings[j].words;
                 const int ws = (int)std::lround(lt.words.front().start_sec * 1000.0);
                 const int we = (int)std::lround(lt.words.back().end_sec * 1000.0);
-                if (ws > 0)
-                    lt.start_ms = ws;
-                if (we >= lt.start_ms)
-                    lt.end_ms = we;
+                if (!anchored_line)
+                {
+                    if (ws > 0)
+                        lt.start_ms = ws;
+                    if (we >= lt.start_ms)
+                        lt.end_ms = we;
+                }
+                else if (lt.end_ms < lt.start_ms)
+                {
+                    lt.end_ms = lt.start_ms;
+                }
             }
             lt.filtered = false;
             const int span_start = lt.start_ms;
@@ -931,10 +1014,17 @@ bool align_backing_parts(const std::vector<RawLyricLine> &raw_lines,
                 lt.words = lt.bg_words;
                 const int ws = (int)std::lround(lt.words.front().start_sec * 1000.0);
                 const int we = (int)std::lround(lt.words.back().end_sec * 1000.0);
-                if (ws > 0)
-                    lt.start_ms = ws;
-                if (we >= lt.start_ms)
-                    lt.end_ms = we;
+                if (!anchored_line)
+                {
+                    if (ws > 0)
+                        lt.start_ms = ws;
+                    if (we >= lt.start_ms)
+                        lt.end_ms = we;
+                }
+                else if (lt.end_ms < lt.start_ms)
+                {
+                    lt.end_ms = lt.start_ms;
+                }
             }
             if (lt.text.empty())
                 lt.text = lt.bg_text;
@@ -1270,6 +1360,12 @@ bool run_alignment(const AlignOptions &options, const ProgressCallback &progress
         }
     }
 
+    // Release the ONNX CTC session as soon as alignment is finished; any
+    // post-processing, diarization, serialization and disk writes below do not
+    // need it. This also covers the non-diarization path (the stack object
+    // would only drop it on function return).
+    ctc_model.unload();
+
 #ifdef CROSSFADE_ENABLE_VOICE_DIARIZATION
     bool diarization_ran = false;
     if (use_diarization)
@@ -1304,6 +1400,8 @@ bool run_alignment(const AlignOptions &options, const ProgressCallback &progress
     // Strict monotonic sanitization after centisecond rounding.
     ProfileScope clamp_write_scope("clamp_write");
     sanitize_and_round_timings(timings);
+    if (use_anchors)
+        clamp_timings_to_anchors(timings, raw_lines);
 
     out = AlignmentResult{};
     out.lines = std::move(timings);
@@ -1334,15 +1432,6 @@ bool run_alignment(const AlignOptions &options, const ProgressCallback &progress
     }
     progress.emit("Done", 100, "Done");
     return true;
-}
-
-bool diarization_supported()
-{
-#ifdef CROSSFADE_ENABLE_VOICE_DIARIZATION
-    return true;
-#else
-    return false;
-#endif
 }
 
 } // namespace align

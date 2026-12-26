@@ -1125,6 +1125,8 @@ static bool generate_blur(const std::string &url, int size, float strength,
                           std::map<std::string, BlurTexture> &ready,
                           std::deque<std::string> &order, size_t max_entries)
 {
+    // Blur output is tiny, so a list-sized source is plenty and avoids paying
+    // for a 1024 px texture just to downsample it.
     const TextureInfo src = texture_info(url);
     if (src.id == 0 || !init_blur_shader())
         return false;
@@ -1232,12 +1234,30 @@ struct PopupBlurSlot
     GLuint mid = 0;
     GLuint out = 0;
     GLuint fbo = 0;
+    int cap_w = 0;
+    int cap_h = 0;
     int mid_w = 0;
     int mid_h = 0;
+    uint64_t last_frame = 0;
 };
 
 PopupBlurSlot g_popup_slots[kPopupBlurSlots];
 int g_popup_count = 0;
+uint64_t g_popup_frame = 0;
+
+void free_popup_slot(PopupBlurSlot &slot)
+{
+    GLuint texs[3] = {slot.cap, slot.mid, slot.out};
+    GLsizei count = 0;
+    for (GLsizei i = 0; i < 3; ++i)
+        if (texs[i])
+            texs[count++] = texs[i];
+    if (count > 0)
+        glDeleteTextures(count, texs);
+    if (slot.fbo && p_glDeleteFramebuffers)
+        p_glDeleteFramebuffers(1, &slot.fbo);
+    slot = PopupBlurSlot{};
+}
 
 void ensure_popup_textures(PopupBlurSlot &slot, int w, int h)
 {
@@ -1319,10 +1339,22 @@ void ui_hero_blur_process()
     }
 }
 
+void touch_blur_order(std::deque<std::string> &order, const std::string &url)
+{
+    auto it = std::find(order.begin(), order.end(), url);
+    if (it == order.end() || it + 1 == order.end())
+        return;
+    order.erase(it);
+    order.push_back(url);
+}
+
 GLuint ui_hero_blur_texture(const std::string &url)
 {
     auto it = g_blur_ready.find(url);
-    return it == g_blur_ready.end() ? 0 : it->second.id;
+    if (it == g_blur_ready.end())
+        return 0;
+    touch_blur_order(g_blur_order, url);
+    return it->second.id;
 }
 
 bool ui_hero_blur_size(const std::string &url, int &w, int &h)
@@ -1338,7 +1370,10 @@ bool ui_hero_blur_size(const std::string &url, int &w, int &h)
 GLuint ui_immersive_blur_texture(const std::string &url)
 {
     auto it = g_immersive_ready.find(url);
-    return it == g_immersive_ready.end() ? 0 : it->second.id;
+    if (it == g_immersive_ready.end())
+        return 0;
+    touch_blur_order(g_immersive_order, url);
+    return it->second.id;
 }
 
 bool ui_immersive_blur_size(const std::string &url, int &w, int &h)
@@ -1360,6 +1395,10 @@ void ui_hero_blur_clear()
     if (!g_blur_graveyard.empty())
         glDeleteTextures((GLsizei)g_blur_graveyard.size(), g_blur_graveyard.data());
     g_blur_graveyard.clear();
+    for (auto &slot : g_popup_slots)
+        free_popup_slot(slot);
+    g_popup_count = 0;
+    g_popup_frame = 0;
     g_blur_ready.clear();
     g_blur_order.clear();
     g_blur_pending.clear();
@@ -1375,7 +1414,17 @@ bool ui_popup_glass_supported()
 
 void ui_popup_blur_reset()
 {
+    ++g_popup_frame;
     g_popup_count = 0;
+    // Popup slots stay allocated while a popup is visible; once no popup has
+    // used a slot for a full rendered frame, release its capture/FBO textures
+    // instead of keeping a full-window screenshot resident forever.
+    for (auto &slot : g_popup_slots)
+    {
+        if ((slot.cap || slot.mid || slot.out || slot.fbo) &&
+            slot.last_frame + 1 < g_popup_frame)
+            free_popup_slot(slot);
+    }
 }
 
 ImTextureID ui_popup_blur_attach(ImDrawList *list, ImVec2 min, ImVec2 max)
@@ -1386,6 +1435,7 @@ ImTextureID ui_popup_blur_attach(ImDrawList *list, ImVec2 min, ImVec2 max)
     slot.list = list;
     slot.min = min;
     slot.max = max;
+    slot.last_frame = g_popup_frame;
     if (!slot.out)
     {
         // Placeholder until ui_popup_blur_apply() sizes it for this frame; the
@@ -1479,6 +1529,8 @@ void ui_popup_blur_apply(int index, ImVec2 display_pos, ImVec2 framebuffer_scale
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, x0, fb_height - y1, w, h, 0);
+    slot.cap_w = w;
+    slot.cap_h = h;
 
     // Downscale while blurring: the source is bigger than the destination, so
     // the bilinear taps already average neighbouring pixels.
@@ -1561,6 +1613,45 @@ void ui_backdrop_render_shader()
     p_glDrawArrays(GL_TRIANGLES, 0, 3);
     p_glBindVertexArray(0);
     p_glUseProgram(0);
+}
+
+BackdropMemoryStats ui_backdrop_memory_stats()
+{
+    BackdropMemoryStats s;
+    for (const auto &kv : g_blur_ready)
+    {
+        ++s.hero_textures;
+        s.hero_bytes += (size_t)std::max(0, kv.second.w) * (size_t)std::max(0, kv.second.h) * 4u;
+    }
+    for (const auto &kv : g_immersive_ready)
+    {
+        ++s.immersive_textures;
+        s.immersive_bytes +=
+            (size_t)std::max(0, kv.second.w) * (size_t)std::max(0, kv.second.h) * 4u;
+    }
+    for (const PopupBlurSlot &slot : g_popup_slots)
+    {
+        if (slot.cap)
+        {
+            ++s.popup_textures;
+            s.popup_bytes += (size_t)std::max(0, slot.cap_w) *
+                             (size_t)std::max(0, slot.cap_h) * 4u;
+        }
+        if (slot.mid)
+        {
+            ++s.popup_textures;
+            s.popup_bytes += (size_t)std::max(0, slot.mid_w) *
+                             (size_t)std::max(0, slot.mid_h) * 4u;
+        }
+        if (slot.out)
+        {
+            ++s.popup_textures;
+            s.popup_bytes += (size_t)std::max(0, slot.mid_w) *
+                             (size_t)std::max(0, slot.mid_h) * 4u;
+        }
+    }
+    s.graveyard_textures = g_blur_graveyard.size();
+    return s;
 }
 
 ImVec4 ui_backdrop_tint()

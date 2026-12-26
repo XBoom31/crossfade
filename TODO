@@ -1,5 +1,9 @@
 fix crossfade
 
+fix search
+----------
+TODO: investigate and fix search.
+
 Reviewed-but-deferred issues live in docs/KNOWN-ISSUES.md.
 
 A natural crossfade can override a manual track selection

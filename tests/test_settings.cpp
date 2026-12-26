@@ -27,6 +27,8 @@ int main()
     check(s.check_for_updates, "default update checks on");
     check(!s.low_power, "default low power off");
     check(s.low_power_on_battery, "default low power on battery");
+    check(s.texture_cache_mb == 64, "default cover texture cache budget");
+    check(!s.python_backend_enabled, "default python backend off");
     check(s.backdrop_shader, "default shader");
     check(s.warm_stream_resolver, "default warm resolver");
     check(s.playback_speed == 1.0f, "default speed");
@@ -58,6 +60,9 @@ int main()
     b = a;
     b.max_refresh_hz = 144;
     check(!(a == b), "refresh cap change compares unequal");
+    b = a;
+    b.texture_cache_mb = 128;
+    check(!(a == b), "texture cache budget change compares unequal");
     b = a;
     b.low_power = true;
     check(!(a == b), "low power change compares unequal");

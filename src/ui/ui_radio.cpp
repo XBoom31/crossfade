@@ -12,6 +12,7 @@
 #include "ytdlp.h"
 #include "local_audio.h"
 #include "paths.h"
+#include "jokes.h"
 
 #include <algorithm>
 #include <cctype>
@@ -506,13 +507,14 @@ static void draw_radio_skeleton(const UiMetrics &m, float avail, double now)
 {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 origin = ImGui::GetCursorScreenPos();
-    const float art = ui_elem("list_thumb", 46.0f);
-    const float title_line = 21.0f * m.text_scale * 1.22f;
-    const float meta_line = 16.0f * m.text_scale * 1.24f;
-    const float row_h = std::max(art, title_line + m.space_1 + meta_line) + m.row_pad_y * 2.0f;
+    const UiTrackListMetrics lm = ui_track_list_metrics(ui_elem("list_thumb", 44.0f), false);
+    const float art = lm.art;
+    const float title_line = lm.title_line;
+    const float meta_line = lm.meta_line;
+    const float row_h = lm.row_h;
     const float gap = m.row_gap;
     const int rows = 6;
-    const float text_x = origin.x + m.row_pad_x + art + m.space_3;
+    const float text_x = origin.x + lm.row_pad_x + art + m.space_3;
     const float text_w = std::max(1.0f, avail - (text_x - origin.x) - m.row_pad_x - 60.0f);
     const float anim = ui_animations_enabled() ? 1.0f : 0.0f;
 
@@ -668,8 +670,12 @@ void draw_radio_panel(AppState &state)
 
     if (state.radio_seed_id.empty() && seeds.empty())
     {
-        ui_empty_state(UiIcon::Radio, "No station yet",
-                       "Play a few songs and Radio will build itself from your recent listening");
+        ui_empty_state(
+            UiIcon::Radio, "No station yet",
+            jokes::pick("empty|radio_page|" + state.radio_seed_id + "|" +
+                            std::to_string(ui_page_epoch()),
+                        "empty_radio", jokes::kEmptyRadio)
+                .c_str());
         return;
     }
 
@@ -697,21 +703,25 @@ void draw_radio_panel(AppState &state)
     else
         seed_line = "Built from your listening";
 
+    const std::string radio_tagline =
+        jokes::pick("page|radio|" + std::to_string(ui_page_epoch()), "page_radio",
+                    jokes::kRadioTaglines);
     const int n_tracks = tracks ? (int)tracks->size() : 0;
     std::vector<UiHeroChip> chips;
-    chips.push_back({"ENDLESS", true});
     if (loading && n_tracks == 0)
-        chips.push_back({"TUNING IN", false});
+        chips.push_back({"TUNING IN", true});
     else if (failed && n_tracks == 0)
-        chips.push_back({"NO SIGNAL", false});
+        chips.push_back({"NO SIGNAL", true});
     else
-        chips.push_back({std::to_string(n_tracks) + (n_tracks == 1 ? " TRACK" : " TRACKS"), false});
+        chips.push_back({std::to_string(n_tracks) + (n_tracks == 1 ? " TRACK" : " TRACKS"), true});
     if (!loading && !failed && tracks && !tracks->empty())
     {
         const std::string dur = ui_format_duration(ui_tracks_duration(*tracks));
         if (!dur.empty())
             chips.push_back({dur, false});
     }
+    if (!state.radio_seed_title.empty())
+        chips.push_back({seed_line, false});
 
     const bool can_play = tracks && !tracks->empty() && !loading;
     const bool keep_current = !state.current_track_id.empty();
@@ -721,7 +731,7 @@ void draw_radio_panel(AppState &state)
                        keep_current ? "Queue" : "Play"});
     actions.push_back({"New seed", UiIcon::Shuffle, false, !seeds.empty(), "New"});
 
-    const int clicked = ui_hero("ENDLESS STATION", station_title, seed_line,
+    const int clicked = ui_hero("ENDLESS STATION", station_title, radio_tagline,
                                 state.radio_seed_thumbnail_url, UiIcon::Radio, "radio",
                                 chips, actions, hero_anim, true,
                                 state.settings.hero_backdrop,
@@ -858,7 +868,7 @@ void draw_radio_panel(AppState &state)
                                              seed.track.title.empty() ? "Unknown Track" : seed.track.title,
                                              tw);
             std::string meta = ui_ellipsize(g_ui_fonts.body, 14.5f,
-                                            seed.track.artist.empty() ? "Unknown Artist" : seed.track.artist,
+                                            seed.track.artist.empty() ? "Unknown Artist" : ui_format_artists(seed.track.artist),
                                             tw);
             dl->AddText(g_ui_fonts.medium, title_fs, ImVec2(tx, ty),
                         ui_with_alpha(active ? ui_accent_text_u32()
@@ -898,10 +908,6 @@ void draw_radio_panel(AppState &state)
 // ----------------------------------------------------------------------
 // Station queue
 // ----------------------------------------------------------------------
-    static const char *kSortShort[] = {"Station", "Title", "Artist", "Duration", "Plays"};
-    static const char *kSortLong[] = {"Station order", "Title A-Z", "Artist A-Z",
-                                      "Duration", "Most played"};
-    static int s_radio_sort = 0;
     std::vector<int> display_order;
     const int track_count = tracks ? (int)tracks->size() : 0;
     if (tracks && !tracks->empty())
@@ -909,137 +915,16 @@ void draw_radio_panel(AppState &state)
         display_order.resize(tracks->size());
         for (int i = 0; i < (int)tracks->size(); ++i)
             display_order[i] = i;
-        if (s_radio_sort > 0)
-        {
-            const auto &src = *tracks;
-            std::stable_sort(display_order.begin(), display_order.end(),
-                             [&](int ai, int bi) {
-                                 const Track &a = src[ai];
-                                 const Track &b = src[bi];
-                                 if (s_radio_sort == 1)
-                                 {
-                                     std::string at = a.title, bt = b.title;
-                                     std::transform(at.begin(), at.end(), at.begin(),
-                                                    [](unsigned char c) { return (char)std::tolower(c); });
-                                     std::transform(bt.begin(), bt.end(), bt.begin(),
-                                                    [](unsigned char c) { return (char)std::tolower(c); });
-                                     return at < bt;
-                                 }
-                                 if (s_radio_sort == 2)
-                                 {
-                                     std::string aa = a.artist + "\x1f" + a.title;
-                                     std::string bb = b.artist + "\x1f" + b.title;
-                                     std::transform(aa.begin(), aa.end(), aa.begin(),
-                                                    [](unsigned char c) { return (char)std::tolower(c); });
-                                     std::transform(bb.begin(), bb.end(), bb.begin(),
-                                                    [](unsigned char c) { return (char)std::tolower(c); });
-                                     return aa < bb;
-                                 }
-                                 if (s_radio_sort == 3)
-                                     return a.duration_sec < b.duration_sec;
-                                 return play_count_for(state, a.id) >
-                                        play_count_for(state, b.id);
-                             });
-        }
-        // Sort control above the station list: capsule segmented pill matching
-        // the Stats period switcher, right-aligned.
-        const float tb_t = anim.stagger(std::max(0.0f, seed_done_base - 0.06f), 0.42f) *
-                           anim.in_view(ImGui::GetCursorScreenPos().y, 100.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::clamp(tb_t, 0.0f, 1.0f));
-        ImGui::PushID("radio_list_tools");
-        const ImVec2 row_origin = ImGui::GetCursorScreenPos();
-        const float sort_fs_base = 14.5f;
-        const float seg_h = 30.0f * m.layout_scale;
-        const float tray_pad = 3.0f * m.layout_scale;
-        const float tray_h = seg_h + tray_pad * 2.0f;
-        const float sort_pad = 13.0f * m.layout_scale;
-        const float sort_icon = 13.0f * m.layout_scale;
-        const float sort_gap = 5.0f * m.layout_scale;
-        float sort_btn_w = sort_pad * 2.0f + sort_icon;
-        for (const char *lbl : kSortShort)
-        {
-            const std::string text = std::string("Sort: ") + lbl;
-            sort_btn_w = std::max(sort_btn_w,
-                                  ui_measure_width(g_ui_fonts.medium, sort_fs_base, text) +
-                                      sort_pad * 2.0f + sort_icon + sort_gap);
-        }
-        sort_btn_w = std::min(sort_btn_w, std::max(80.0f * m.layout_scale, avail - tray_pad * 2.0f));
-        const float tray_w = sort_btn_w + tray_pad * 2.0f;
-        const float tray_x = row_origin.x + avail - tray_w;
-        const float tray_y = row_origin.y;
-        const float tray_r = tray_h * 0.5f;
-        const bool light = ui_theme_is_light();
-        ImDrawList *rdl = ImGui::GetWindowDrawList();
-        const ImVec2 tp0(tray_x, tray_y);
-        const ImVec2 tp1(tray_x + tray_w, tray_y + tray_h);
-        rdl->AddRectFilled(tp0, tp1,
-                           light ? ui_overlay_u32(0.055f) : ui_overlay_u32(0.045f),
-                           tray_r);
-        rdl->AddRect(tp0, tp1, ui_with_alpha(ui_border_u32(), 0.75f), tray_r, 0, 1.0f);
-
-        const ImVec2 sp0(tray_x + tray_pad, tray_y + tray_pad);
-        ImGui::SetCursorScreenPos(sp0);
-        ImGui::InvisibleButton("##radio_sort_btn", ImVec2(sort_btn_w, seg_h));
-        const ui_kbd::ItemResult sort_kb = ui_kbd::item(seg_h * 0.5f);
-        const bool sort_hov = ImGui::IsItemHovered() || sort_kb.focused;
-        const bool sort_clicked = ImGui::IsItemClicked() || sort_kb.activated;
-        if (sort_hov)
-        {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            rdl->AddRectFilled(sp0, ImVec2(sp0.x + sort_btn_w, sp0.y + seg_h),
-                               ui_overlay_u32(0.07f), seg_h * 0.5f);
-        }
-        const std::string sort_text = std::string("Sort: ") + kSortShort[s_radio_sort];
-        std::string sort_draw = ui_ellipsize(
-            g_ui_fonts.medium, sort_fs_base, sort_text,
-            std::max(1.0f, sort_btn_w - sort_pad * 2.0f - sort_icon - sort_gap));
-        const ImVec2 stsz = g_ui_fonts.medium->CalcTextSizeA(sort_fs_base * m.text_scale,
-                                                             FLT_MAX, 0.0f, sort_draw.c_str());
-        rdl->AddText(g_ui_fonts.medium, sort_fs_base * m.text_scale,
-                     ImVec2(sp0.x + sort_pad, sp0.y + (seg_h - stsz.y) * 0.5f),
-                     sort_hov || s_radio_sort != 0 ? ui_text_u32() : ui_text_dim_u32(),
-                     sort_draw.c_str());
-        ui_draw_icon(rdl, UiIcon::ChevronDown,
-                     ImVec2(sp0.x + sort_btn_w - sort_pad - sort_icon * 0.5f,
-                            sp0.y + seg_h * 0.5f),
-                     sort_icon, sort_hov ? ui_text_u32() : ui_text_muted_u32(), 1.5f);
-        if (sort_clicked)
-            ImGui::OpenPopup("##radio_sort_popup");
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.space_2, m.space_2));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 2.0f * m.layout_scale));
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, m.radius_md);
-        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.0f);
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, ui_popup_bg());
-        ImGui::PushStyleColor(ImGuiCol_Border, ui_c().border_soft);
-        ImGui::PushStyleColor(ImGuiCol_Header, ui_accent_u32(0.15f));
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ui_accent_u32(0.11f));
-        ImGui::PushStyleColor(ImGuiCol_HeaderActive, ui_accent_u32(0.18f));
-        if (ImGui::BeginPopup("##radio_sort_popup"))
-        {
-            ui_push_regular(15.0f);
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
-                                ImVec2(m.space_2, m.space_1 + 2.0f * m.layout_scale));
-            ImGui::PushStyleColor(ImGuiCol_Text, ui_text_u32());
-            for (int i = 0; i < 5; ++i)
-            {
-                if (ImGui::MenuItem(kSortLong[i], nullptr, s_radio_sort == i))
-                    s_radio_sort = i;
-            }
-            ImGui::PopStyleColor();
-            ImGui::PopStyleVar();
-            ImGui::PopFont();
-            ImGui::EndPopup();
-        }
-        ImGui::PopStyleColor(5);
-        ImGui::PopStyleVar(4);
-        ImGui::PopID();
-        ImGui::PopStyleVar();
-        ImGui::SetCursorScreenPos(ImVec2(row_origin.x, row_origin.y + tray_h + m.space_3));
     }
+
     const int visible_count = (int)display_order.size();
     std::string list_meta;
     if (loading && track_count == 0)
-        list_meta = "Tuning in...";
+        list_meta = jokes::pick(
+            "loading|radio_station|" + state.radio_seed_id + "|" +
+                std::to_string(state.radio_request.load()) + "|" +
+                std::to_string(ui_page_epoch()),
+            "loading", jokes::kLoadingLines);
     else if (failed && track_count == 0)
         list_meta = "No signal";
     else
@@ -1105,7 +990,12 @@ void draw_radio_panel(AppState &state)
         };
         centred("This station lost the signal", 18.0f, origin.y + 52.0f * m.layout_scale,
                 ui_text_u32());
-        centred("Check your connection and try again", 15.0f, origin.y + 76.0f * m.layout_scale,
+        const std::string radio_error =
+            jokes::pick("error|radio_signal|" + state.radio_seed_id + "|" +
+                            std::to_string(state.radio_request.load()) + "|" +
+                            std::to_string(ui_page_epoch()),
+                        "error_flavor", jokes::kErrorFlavor);
+        centred(radio_error.c_str(), 15.0f, origin.y + 76.0f * m.layout_scale,
                 ui_text_muted_u32());
 
         const float bw = 128.0f * m.layout_scale;
@@ -1137,7 +1027,7 @@ void draw_radio_panel(AppState &state)
         // Stagger from the first visible row. With the absolute index, a
         // scrolled station made every visible row wait out the full stagger
         // before appearing (see ui_reveal_base()).
-        const float radio_pitch = ui_track_row_pitch(ui_elem("list_thumb", 46.0f));
+        const float radio_pitch = ui_track_row_pitch(ui_elem("list_thumb", 44.0f));
         const int reveal_base = ui_reveal_base(ImGui::GetCursorScreenPos().y, radio_pitch);
 
         // The seed-card intro gate only applies while the station is below the
@@ -1153,9 +1043,7 @@ void draw_radio_panel(AppState &state)
             }
         }
 
-        const bool radio_has_album =
-            std::any_of(tracks->begin(), tracks->end(),
-                        [](const Track &t) { return !t.album.empty() && t.album != "Unknown Album"; });
+        const bool radio_has_album = ui_tracks_have_album(*tracks);
         const bool radio_show_album = radio_has_album;
         const bool radio_show_plays = !radio_has_album;
         auto kbd_list = ui_kbd::list_begin("radio_station", visible_count,
@@ -1170,7 +1058,7 @@ void draw_radio_panel(AppState &state)
             opt.show_duration = true;
             opt.show_album = radio_show_album;
             opt.show_plays = radio_show_plays;
-            opt.art_size = ui_elem("list_thumb", 46.0f);
+            opt.art_size = ui_elem("list_thumb", 44.0f);
             opt.reveal_start = reveal_start;
             opt.reveal_index = std::max(0, i - reveal_base);
             opt.auto_play_double_click = false;

@@ -7,6 +7,7 @@
 #include "ui_kbd.h"
 #include "ui_theme.h"
 #include "ui_notify.h"
+#include "jokes.h"
 #include <thread>
 #include <algorithm>
 #include <cctype>
@@ -751,7 +752,12 @@ void draw_artists_panel(AppState &state)
         const float off = (1.0f - t) * ui_anim_offset(10.0f);
         ImGui::SetCursorPosY(p.y + off);
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, t);
-        ui_section_header(searching ? "Artist Search" : "Saved Artists", meta.c_str());
+        const std::string artists_meta =
+            meta + "  \xC2\xB7  " +
+            jokes::pick("page|artists|" + std::to_string(ui_page_epoch()), "page_artists",
+                        jokes::kArtistsTaglines);
+        ui_section_header(searching ? "Artist Search" : "Saved Artists",
+                          artists_meta.c_str());
         ImGui::PopStyleVar();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - off);
     }
@@ -763,11 +769,28 @@ void draw_artists_panel(AppState &state)
     {
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, anim.stagger(0.08f, 0.5f));
         if (searching && state.artist_search_loading)
-            ui_searching_state(UiIcon::Artist, "Searching artists", "Looking across YouTube Music");
+            ui_searching_state(
+                UiIcon::Artist, "Searching artists",
+                jokes::pick("searching|artists_page|" +
+                                std::string(state.search_buffer) + "|" +
+                                std::to_string(ui_page_epoch()),
+                            "searching", jokes::kSearchingLines)
+                    .c_str());
         else if (searching)
-            ui_empty_state(UiIcon::Search, "No artists found", "Try a different name");
+            ui_empty_state(
+                UiIcon::Search, "No artists found",
+                jokes::pick("empty|artists_search|" +
+                                std::string(state.search_buffer) + "|" +
+                                std::to_string(ui_page_epoch()),
+                            "empty_artists", jokes::kEmptyArtists)
+                    .c_str());
         else
-            ui_empty_state(UiIcon::Artist, "No saved artists", "Save artists from any track or artist page");
+            ui_empty_state(
+                UiIcon::Artist, "No saved artists",
+                jokes::pick("empty|saved_artists|" +
+                                std::to_string(ui_page_epoch()),
+                            "empty_artists", jokes::kEmptyArtists)
+                    .c_str());
         ImGui::PopStyleVar();
         return;
     }
@@ -1285,8 +1308,9 @@ void draw_artist_panel(AppState &state)
     const float avail_w = std::max(1.0f, ImGui::GetContentRegionAvail().x);
     const float art = std::min(170.0f * m.layout_scale, avail_w * 0.34f);
     const ImVec2 hero_pos = ImGui::GetCursorScreenPos();
-    TextureInfo ti = state.artist_thumbnail_url.empty() ? TextureInfo{}
-                                                        : texture_info(state.artist_thumbnail_url);
+    TextureInfo ti = state.artist_thumbnail_url.empty()
+                         ? TextureInfo{}
+                         : texture_cover_info_hires(state.artist_thumbnail_url);
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const ImVec2 center(hero_pos.x + art * 0.5f, hero_pos.y + art * 0.5f);
     if (ti.id)
@@ -1388,7 +1412,12 @@ void draw_artist_panel(AppState &state)
     if (state.artist_songs.empty())
     {
         if (state.artist_loading)
-            ui_empty_state(UiIcon::Artist, "Loading songs", "Fetching this artist");
+            ui_empty_state(
+                UiIcon::Artist, "Loading songs",
+                jokes::pick("loading|artist_songs|" + state.artist_browse_id + "|" +
+                                std::to_string(ui_page_epoch()),
+                            "loading", jokes::kLoadingLines)
+                    .c_str());
         else if (state.artist_failed)
         {
             if (ui_error_state(state.artist_error_msg.empty()
@@ -1405,12 +1434,18 @@ void draw_artist_panel(AppState &state)
             }
         }
         else
-            ui_empty_state(UiIcon::Artist, "No playable songs", "This artist has no tracks available");
+            ui_empty_state(
+                UiIcon::Artist, "No playable songs",
+                jokes::pick("empty|artist_songs|" + state.artist_browse_id + "|" +
+                                std::to_string(ui_page_epoch()),
+                            "empty_artists", jokes::kEmptyArtists)
+                    .c_str());
     }
     else
     {
         const std::string reveal_key = std::string("artist:") + state.artist_browse_id;
         const ArtistSongReveal reveal = artist_song_reveal(reveal_key, state.artist_songs);
+        const bool artist_has_album = ui_tracks_have_album(state.artist_songs);
         const float row_pitch = ui_track_row_pitch(ui_elem("list_thumb", 44.0f));
         const float list_start_y = ImGui::GetCursorPosY();
         auto kbd_list = ui_kbd::list_begin("artist_songs", (int)state.artist_songs.size(),
@@ -1424,8 +1459,10 @@ void draw_artist_panel(AppState &state)
                 TrackRowOptions opt;
                 opt.show_rank = true;
                 opt.rank = i + 1;
+                opt.show_album = artist_has_album;
                 opt.show_duration = true;
-                opt.show_plays = true;
+                opt.show_plays = !artist_has_album;
+                opt.secondary = state.artist_name;
                 opt.art_size = ui_elem("list_thumb", 44.0f);
                 opt.right_pad = 60.0f * m.layout_scale;
                 // Rows that were already on screen keep their finished reveal;
@@ -1445,15 +1482,6 @@ void draw_artist_panel(AppState &state)
                 Track t = state.artist_songs[i];
                 if (t.thumbnail_url.empty())
                     t.thumbnail_url = state.artist_thumbnail_url;
-                if (!t.album.empty())
-                {
-                    const std::string album_norm =
-                        artist_lower_copy(artist_trim_copy(t.album));
-                    const std::string title_norm =
-                        artist_lower_copy(artist_trim_copy(t.title));
-                    // Singles often repeat the song title as the album name.
-                    opt.secondary = album_norm == title_norm ? "Single" : t.album;
-                }
                 ui_track_row(state, t, i, opt);
             }
         // The clipper only advances the cursor over visible rows; move it to

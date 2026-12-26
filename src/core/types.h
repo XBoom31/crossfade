@@ -81,6 +81,9 @@ struct Playlist
 {
     std::string name;
     std::vector<Track> tracks;
+    // Optional user-written description. Never populated by the random
+    // fallback subtitle: the Playlists hero only uses the fallback when empty.
+    std::string description;
 };
 
 // ----------------------------------------------------------------------
@@ -337,13 +340,16 @@ struct Settings
     // four. Speculative work shares the main channel; saves a few hundred MB.
     // Applied when the backends start (next launch).
     bool low_memory_mode = false;
-    // Python backend: spawn the Python helper processes (main/play/prefetch/
-    // meta) and their reader threads. On by default: yt-dlp needs a warm
-    // interpreter (a cold one-shot costs ~10 s per uncached track) and the
-    // prefetch worker is what makes the next track start instantly. The native
-    // backend still answers everything it can first.
+    // Maximum GPU memory for decoded cover textures in the LRU cache (MB).
+    // Evicts least-recently-used covers after each frame; adjustable live.
+    int texture_cache_mb = 64;
+    // Python backend: spawn the persistent Python helper processes (main/play/
+    // prefetch/meta) and their reader threads. Off by default: the native
+    // backend handles browse/search/streams/chapters/About; Python remains a
+    // disposable one-shot fallback for the few commands native cannot answer.
+    // Enable to keep warm yt-dlp workers for faster speculative prefetch/fallback.
     // Applied live (the backend threads are stopped or started when toggled).
-    bool python_backend_enabled = true;
+    bool python_backend_enabled = false;
     // Warm start: keep a background instance for instant relaunches. The
     // window may be hidden while the GL context and (per warm_start_mode)
     // backends stay warm. 0 = everything, 1 = main backend only, 2 = UI only.
@@ -541,6 +547,7 @@ struct Settings
                low_power == o.low_power &&
                low_power_on_battery == o.low_power_on_battery &&
                low_memory_mode == o.low_memory_mode &&
+               texture_cache_mb == o.texture_cache_mb &&
                python_backend_enabled == o.python_backend_enabled &&
                warm_start == o.warm_start &&
                warm_start_mode == o.warm_start_mode &&

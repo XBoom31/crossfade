@@ -231,14 +231,22 @@ void rebuild_queue_from_source()
 
     if (!want_id.empty())
     {
-        // Row indices can drift (History is a snapshot), so trust the track
-        // id first and use the index only as a fallback.
-        for (int i = 0; i < (int)playlist->size(); ++i)
+        // Row indices can drift (History is a snapshot), and duplicate songs in
+        // one playlist share an id. Prefer the clicked index when its id still
+        // matches so the second occurrence plays from that occurrence; fall
+        // back to the first matching id for older callers/restores.
+        const bool index_matches =
+            start >= 0 && start < (int)playlist->size() &&
+            (*playlist)[start].id == want_id;
+        if (!index_matches)
         {
-            if ((*playlist)[i].id == want_id)
+            for (int i = 0; i < (int)playlist->size(); ++i)
             {
-                start = i;
-                break;
+                if ((*playlist)[i].id == want_id)
+                {
+                    start = i;
+                    break;
+                }
             }
         }
     }

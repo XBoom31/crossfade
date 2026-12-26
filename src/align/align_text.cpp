@@ -1698,4 +1698,88 @@ void sanitize_and_round_timings(std::vector<LineTiming> &lines)
     sanitize_line_timings(lines);
 }
 
+namespace
+{
+void clamp_word_list_to_anchor(std::vector<WordTiming> &words, int line_start_ms,
+                               int line_end_ms)
+{
+    if (words.empty())
+        return;
+    const int n = (int)words.size();
+    const int span_ms = std::max(0, line_end_ms - line_start_ms);
+    if (span_ms < n * 10)
+    {
+        // Pathologically short provider line: split its span evenly instead of
+        // expanding the line boundary to fit 10 ms words.
+        const double start_sec = line_start_ms / 1000.0;
+        const double span_sec = span_ms / 1000.0;
+        for (int i = 0; i < n; ++i)
+        {
+            WordTiming &w = words[(size_t)i];
+            double ws = start_sec + span_sec * (double)i / (double)n;
+            double we = start_sec + span_sec * (double)(i + 1) / (double)n;
+            if (we <= ws)
+                we = ws + 0.0001;
+            w.start_sec = ws;
+            w.end_sec = we;
+            if (!w.syllables.empty())
+            {
+                normalize_syllable_spans(w.syllables, ws, we);
+                for (SyllableTiming &s : w.syllables)
+                {
+                    s.start_sec = std::clamp(s.start_sec, ws, we);
+                    s.end_sec = std::clamp(s.end_sec, std::max(s.start_sec, ws), we);
+                }
+            }
+        }
+        return;
+    }
+
+    int cursor = line_start_ms;
+    for (int i = 0; i < n; ++i)
+    {
+        WordTiming &w = words[(size_t)i];
+        const int remaining_after = n - i - 1;
+        const int latest_start = line_end_ms - 10 * (remaining_after + 1);
+        int ws = quantize_cs_ms((int)std::lround(std::max(0.0, w.start_sec) * 1000.0));
+        int we = quantize_cs_ms((int)std::lround(std::max(0.0, w.end_sec) * 1000.0));
+        ws = std::clamp(ws, cursor, std::max(cursor, latest_start));
+        const int latest_end = line_end_ms - 10 * remaining_after;
+        we = std::clamp(we, ws + 10, std::max(ws + 10, latest_end));
+        w.start_sec = ws / 1000.0;
+        w.end_sec = we / 1000.0;
+        if (!w.syllables.empty())
+        {
+            normalize_syllable_spans(w.syllables, w.start_sec, w.end_sec);
+            for (SyllableTiming &s : w.syllables)
+            {
+                s.start_sec = std::clamp(s.start_sec, w.start_sec, w.end_sec);
+                s.end_sec = std::clamp(s.end_sec, std::max(s.start_sec, w.start_sec),
+                                       w.end_sec);
+            }
+        }
+        cursor = we;
+    }
+}
+} // namespace
+
+void clamp_timings_to_anchors(std::vector<LineTiming> &lines,
+                              const std::vector<RawLyricLine> &raw_lines)
+{
+    const size_t n = std::min(lines.size(), raw_lines.size());
+    for (size_t i = 0; i < n; ++i)
+    {
+        const RawLyricLine &rl = raw_lines[i];
+        if (rl.start_ms < 0 || rl.end_ms <= rl.start_ms)
+            continue;
+        LineTiming &line = lines[i];
+        const int start_ms = quantize_cs_ms(rl.start_ms);
+        const int end_ms = std::max(quantize_cs_ms(rl.end_ms), start_ms + 10);
+        line.start_ms = start_ms;
+        line.end_ms = end_ms;
+        clamp_word_list_to_anchor(line.words, start_ms, end_ms);
+        clamp_word_list_to_anchor(line.bg_words, start_ms, end_ms);
+    }
+}
+
 } // namespace align

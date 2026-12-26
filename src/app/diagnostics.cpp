@@ -62,6 +62,8 @@ std::vector<std::pair<std::string, long long>> g_marks;
 
 std::mutex g_provider_mu;
 std::function<std::string()> g_context_provider;
+std::function<std::string()> g_frame_profile_provider;
+std::function<std::string()> g_memory_provider;
 std::string g_crash_dir;
 char g_crash_dir_buf[1024] = {0};
 
@@ -548,6 +550,18 @@ void set_context_provider(std::function<std::string()> provider)
     g_context_provider = std::move(provider);
 }
 
+void set_frame_profile_provider(std::function<std::string()> provider)
+{
+    std::lock_guard<std::mutex> lock(g_provider_mu);
+    g_frame_profile_provider = std::move(provider);
+}
+
+void set_memory_provider(std::function<std::string()> provider)
+{
+    std::lock_guard<std::mutex> lock(g_provider_mu);
+    g_memory_provider = std::move(provider);
+}
+
 std::string bundle()
 {
     std::ostringstream out;
@@ -561,15 +575,31 @@ std::string bundle()
         << " socket=" << warm_start::socket_path() << "\n";
 
     std::function<std::string()> provider;
+    std::function<std::string()> frame_provider;
+    std::function<std::string()> memory_provider;
     {
         std::lock_guard<std::mutex> lock(g_provider_mu);
         provider = g_context_provider;
+        frame_provider = g_frame_profile_provider;
+        memory_provider = g_memory_provider;
     }
     if (provider)
     {
         const std::string ctx = provider();
         if (!ctx.empty())
             out << "\nApp state:\n" << ctx;
+    }
+    if (memory_provider)
+    {
+        const std::string mem = memory_provider();
+        if (!mem.empty())
+            out << "\nMemory:\n" << mem;
+    }
+    if (frame_provider)
+    {
+        const std::string profile = frame_provider();
+        if (!profile.empty())
+            out << "\nFrame profile:\n" << profile;
     }
 
     out << "\nCache:\n" << cache_stats()

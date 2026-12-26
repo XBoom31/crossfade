@@ -3,6 +3,7 @@
 #include "align/align_text.h"
 #include "lyrics_clock.h"
 #include "test_util.h"
+#include "ytdlp.h"
 
 #include <cmath>
 #include <cstdio>
@@ -255,6 +256,101 @@ int main()
                   same[1].start_sec >= same[0].end_sec - 1e-6 &&
                   same[1].end_sec > same[1].start_sec,
               "syllable equal timestamp clamp");
+    }
+
+    // ---- Anchored line bounds ----
+    {
+        const std::string lrc = "[00:10.00]one two\n[00:12.00]three four\n";
+        bool had_anchors = false;
+        std::vector<RawLyricLine> raw = parse_lyrics_text(lrc, had_anchors);
+        check(had_anchors && raw.size() == 2, "anchored lrc parses two lines");
+        if (raw.size() == 2)
+        {
+            check(raw[0].start_ms == 10000 && raw[0].end_ms == 12000 &&
+                      raw[1].start_ms == 12000 && raw[1].end_ms == 16000,
+                  "provider line timestamps parsed");
+            std::vector<LineTiming> lines(2);
+            lines[0].text = "one two";
+            lines[0].start_ms = 9700;
+            lines[0].end_ms = 12600;
+            WordTiming w1;
+            w1.text = "one";
+            w1.start_sec = 9.7;
+            w1.end_sec = 10.3;
+            w1.syllables = {{"o", 9.7, 10.0}, {"ne", 10.2, 10.8}};
+            WordTiming w2;
+            w2.text = "two";
+            w2.start_sec = 11.8;
+            w2.end_sec = 12.6;
+            w2.syllables = {{"t", 11.8, 12.1}, {"wo", 12.3, 12.6}};
+            lines[0].words = {w1, w2};
+            lines[1].text = "three four";
+            lines[1].start_ms = 11900;
+            lines[1].end_ms = 16300;
+            WordTiming w3;
+            w3.text = "three";
+            w3.start_sec = 11.9;
+            w3.end_sec = 12.4;
+            WordTiming w4;
+            w4.text = "four";
+            w4.start_sec = 15.8;
+            w4.end_sec = 16.4;
+            lines[1].words = {w3, w4};
+
+            sanitize_and_round_timings(lines);
+            clamp_timings_to_anchors(lines, raw);
+
+            check(lines[0].start_ms == 10000 && lines[0].end_ms == 12000 &&
+                      lines[1].start_ms == 12000 && lines[1].end_ms == 16000,
+                  "provider line bounds preserved after clamp");
+            for (size_t li = 0; li < lines.size(); ++li)
+            {
+                const LineTiming &line = lines[li];
+                int prev_end = line.start_ms;
+                for (size_t wi = 0; wi < line.words.size(); ++wi)
+                {
+                    const WordTiming &w = line.words[wi];
+                    const int ws = (int)std::lround(w.start_sec * 1000.0);
+                    const int we = (int)std::lround(w.end_sec * 1000.0);
+                    check(ws >= line.start_ms && we <= line.end_ms && we > ws &&
+                              ws >= prev_end && ws % 10 == 0 && we % 10 == 0,
+                          "word clamped to provider line bounds on cs grid");
+                    prev_end = we;
+                    int syl_prev = ws;
+                    for (const SyllableTiming &s : w.syllables)
+                    {
+                        const int ss = (int)std::lround(s.start_sec * 1000.0);
+                        const int se = (int)std::lround(s.end_sec * 1000.0);
+                        check(ss >= ws && se <= we && se > ss &&
+                                  ss >= syl_prev - 1,
+                              "syllable clamped inside word and line");
+                        syl_prev = se;
+                    }
+                }
+            }
+            check(lines[0].words.back().end_sec <= 12.0 &&
+                      lines[1].words.front().start_sec >= 12.0,
+                  "no word bleeds into neighbouring line");
+
+            // Untimed lines keep their own timings untouched.
+            RawLyricLine untimed;
+            untimed.start_ms = -1;
+            untimed.end_ms = -1;
+            LineTiming plain;
+            plain.start_ms = 5000;
+            plain.end_ms = 6000;
+            WordTiming pw;
+            pw.text = "keep";
+            pw.start_sec = 5.1;
+            pw.end_sec = 5.9;
+            plain.words = {pw};
+            std::vector<LineTiming> plain_lines = {plain};
+            clamp_timings_to_anchors(plain_lines, {untimed});
+            check(plain_lines[0].start_ms == 5000 &&
+                      plain_lines[0].end_ms == 6000 &&
+                      std::fabs(plain_lines[0].words[0].start_sec - 5.1) < 1e-6,
+                  "unanchored line untouched by anchor clamp");
+        }
     }
 
     // ---- Extended Enhanced LRC: voices + [bg:...] round-trip ----
@@ -632,6 +728,459 @@ int main()
         check(set_prefer_original(d, "t1", false) && !is_prefer_original(d, "t1"),
               "Re-sync clears prefer_original");
         std::filesystem::remove_all(dir, ec);
+    }
+
+    // ---- Intro / interlude dots decision helper ----
+    {
+        auto make_line = [](Lyrics &lx, double start_sec, const std::string &text,
+                            double end_sec = -1.0, bool words = false) {
+            RichLyricLine rl;
+            rl.start_ms = (int)std::lround(start_sec * 1000.0);
+            rl.end_ms = end_sec >= 0.0 ? (int)std::lround(end_sec * 1000.0)
+                                       : rl.start_ms;
+            rl.text = text;
+            if (words)
+            {
+                LyricWord w;
+                w.start_ms = rl.start_ms;
+                w.end_ms = rl.end_ms;
+                w.text = text;
+                rl.words.push_back(w);
+                rl.has_real_end_times = true;
+                rl.is_line_only = false;
+            }
+            else
+            {
+                rl.has_real_end_times = false;
+                rl.is_line_only = true;
+            }
+            lx.has_real_end_times = lx.has_real_end_times || words;
+            lx.is_line_only = lx.synced && !lx.has_real_end_times;
+            lx.rich.push_back(std::move(rl));
+            lx.times.push_back((int)std::lround(start_sec));
+            lx.lines.push_back(text);
+        };
+        auto make_lyrics = [](bool synced = true) {
+            Lyrics lx;
+            lx.ok = true;
+            lx.synced = synced;
+            return lx;
+        };
+
+        // Long intro (>=5 s) shows between 0.25 s and start - 0.1 s.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 10.0, "First line");
+            const auto a = lyrics_clock::should_show_interlude_dots(lx, 5.0);
+            check(a.show && a.intro && a.key == 0 && a.progress > 0.0f &&
+                      a.progress < 1.0f && a.alpha > 0.5f,
+                  "long intro shows dots with progress and alpha");
+            check(!lyrics_clock::should_show_interlude_dots(lx, 0.1).show,
+                  "intro dots hidden before 0.25 s");
+            check(!lyrics_clock::should_show_interlude_dots(lx, 9.95).show,
+                  "intro dots hidden before the first line starts");
+            const auto edge = lyrics_clock::should_show_interlude_dots(lx, 9.8);
+            check(edge.show && edge.alpha < 0.5f,
+                  "intro dots fade out with the 0.5 s lead");
+            Lyrics five = make_lyrics();
+            make_line(five, 5.0, "At five");
+            check(lyrics_clock::should_show_interlude_dots(five, 2.0).show,
+                  "intro dots show at exactly the 5 s threshold");
+            Lyrics shy = make_lyrics();
+            make_line(shy, 4.99, "Almost five");
+            check(!lyrics_clock::should_show_interlude_dots(shy, 2.0).show &&
+                      std::string(lyrics_clock::should_show_interlude_dots(
+                                      shy, 2.0)
+                                      .reason) == "below_min",
+                  "intro under 5 s never shows dots");
+        }
+
+        // Short intro / immediate first line never show dots.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 2.0, "Short intro");
+            check(!lyrics_clock::should_show_interlude_dots(lx, 1.0).show,
+                  "short intro hides dots");
+            Lyrics immediate = make_lyrics();
+            make_line(immediate, 0.0, "Immediate");
+            check(!lyrics_clock::should_show_interlude_dots(immediate, 0.0).show &&
+                      !lyrics_clock::should_show_interlude_dots(immediate, 0.3).show,
+                  "immediate first line never shows intro dots");
+        }
+
+        // Normal 2.0 s / 3.5 s verse gaps never show dots with real ends.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 0.0, "First", 9.0, true);
+            make_line(lx, 11.0, "Second", 20.0, true);
+            make_line(lx, 23.5, "Third", 30.0, true);
+            check(!lyrics_clock::should_show_interlude_dots(lx, 10.0).show,
+                  "2.0 s verse gap hides dots");
+            check(!lyrics_clock::should_show_interlude_dots(lx, 21.5).show,
+                  "3.5 s verse gap hides dots");
+            check(!lyrics_clock::should_show_interlude_dots(lx, 22.0).gap_qualifies,
+                  "short gaps do not qualify");
+        }
+
+        // Root cause regression: LRCLIB line-synced cache has end_ms == start_ms
+        // (synthetic) and no word timings. Normal verse gaps must stay quiet.
+        {
+            Lyrics lx2 = make_lyrics();
+            make_line(lx2, 22.0, "And why do we like to hurt so much?", 22.0);
+            make_line(lx2, 27.0, "I can't decide", 27.0);
+            check(!lyrics_clock::should_show_interlude_dots(lx2, 23.0).show &&
+                      !lyrics_clock::should_show_interlude_dots(lx2, 23.0).gap_qualifies,
+                  "line-synced synthetic end at 22->27 hides dots");
+            Lyrics lx3 = make_lyrics();
+            make_line(lx3, 42.0, "That's what you get when you let your heart win, whoa", 42.0);
+            make_line(lx3, 50.0, "That's what you get when you let your heart win, whoa", 50.0);
+            check(!lyrics_clock::should_show_interlude_dots(lx3, 46.0).show,
+                  "line-synced long held verse line hides dots");
+        }
+
+        // Held line-synced line (no real end): prev.start=40, next.start=46.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 40.0, "Held line with no real end", 40.0);
+            make_line(lx, 46.0, "Next verse", 46.0);
+            check(!lyrics_clock::should_show_interlude_dots(lx, 43.0).show &&
+                      !lyrics_clock::should_show_interlude_dots(lx, 43.0).gap_qualifies,
+                  "held line-synced 40->46 hides dots");
+        }
+
+        // LRCLIB line-only spans: 5/7/9 s all HIDDEN; 12 s with enough
+        // post-estimate gap SHOW. Covers end==start, end==start+1, and
+        // end==next.start synthetic placeholders.
+        {
+            for (double span : {5.0, 7.0, 9.0})
+            {
+                Lyrics lx = make_lyrics();
+                make_line(lx, 10.0, "Hello world", 10.0);
+                make_line(lx, 10.0 + span, "Next", 10.0 + span, true);
+                const auto st =
+                    lyrics_clock::should_show_interlude_dots(lx, 12.0);
+                check(!st.show && std::string(st.reason) == "line_only_guard",
+                      "line-only short span hides dots");
+            }
+            Lyrics lx = make_lyrics();
+            make_line(lx, 10.0, "Hello world", 10.0);
+            make_line(lx, 22.0, "Next", 22.0, true);
+            const auto shown =
+                lyrics_clock::should_show_interlude_dots(lx, 15.0);
+            check(shown.show && shown.gap_qualifies && !shown.real_end &&
+                      shown.key == 1 && std::string(shown.reason) == "gap",
+                  "line-only 12 s span with enough estimated gap shows dots");
+            for (double synthetic_end : {10.0, 11.0, 22.0})
+            {
+                Lyrics p = make_lyrics();
+                make_line(p, 10.0, "Hello world", synthetic_end);
+                make_line(p, 17.0, "Next", 17.0, true);
+                const auto st =
+                    lyrics_clock::should_show_interlude_dots(p, 13.0);
+                check(!st.show && !st.real_end &&
+                          std::string(st.reason) == "line_only_guard",
+                      "synthetic end placeholder stays line-only guarded");
+            }
+        }
+
+        // True 8 s+ instrumental gap with real line/word timings shows dots.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 10.0, "Sung line", 12.0, true);
+            make_line(lx, 20.0, "After solo", 25.0, true);
+            const auto a = lyrics_clock::should_show_interlude_dots(lx, 15.0);
+            check(a.show && a.gap_qualifies && !a.intro && a.key == 1 &&
+                      a.gap_after == 0 && a.next_line == 1 && a.prev_finished &&
+                      a.real_end,
+                  "true 8 s word/line gap shows dots and finished line state");
+            check(!lyrics_clock::should_show_interlude_dots(lx, 12.1).show,
+                  "gap dots wait for the 0.5 s fade-in delay");
+            check(!lyrics_clock::should_show_interlude_dots(lx, 19.98).show,
+                  "gap dots hide before next line's 0.05 s cushion");
+            const auto late = lyrics_clock::should_show_interlude_dots(lx, 19.8);
+            check(late.show && late.alpha < 0.5f,
+                  "gap dots fade out with the 0.5 s lead");
+        }
+
+        // Line-synced-only true instrumental gap: needs raw span >=11 s AND
+        // estimated gap >=6.5 s, even if a cache clamped the line end to the
+        // next line's start.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 20.0, "Hello", 20.0);
+            make_line(lx, 34.0, "World", 34.0, true);
+            check(lyrics_clock::should_show_interlude_dots(lx, 25.0).show,
+                  "line-synced 14 s span with short held line shows dots");
+            Lyrics clamped = make_lyrics();
+            make_line(clamped, 20.0, "Hello", 34.0);
+            make_line(clamped, 34.0, "World", 34.0, true);
+            check(lyrics_clock::should_show_interlude_dots(clamped, 25.0).show,
+                  "line-only cached end clamped to next start still shows a real gap");
+            Lyrics long_line = make_lyrics();
+            make_line(long_line, 10.0,
+                      "This is a deliberately very long line of lyrics that keeps being sung",
+                      10.0);
+            make_line(long_line, 22.0, "Next", 22.0, true);
+            check(!lyrics_clock::should_show_interlude_dots(long_line, 16.0).show,
+                  "line-synced 12 s span with long text does not qualify");
+            // A 12 s span with a short line does qualify.
+            Lyrics short_line = make_lyrics();
+            make_line(short_line, 10.0, "Hello", 10.0);
+            make_line(short_line, 22.0, "Next", 22.0, true);
+            check(lyrics_clock::should_show_interlude_dots(short_line, 15.0).show,
+                  "line-synced 12 s span with short held line shows dots");
+        }
+
+        // Active [bg:...] span extends prev_end and suppresses dots until it ends.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 42.0, "Main line", 44.0, true);
+            LyricWord bg;
+            bg.start_ms = 43000;
+            bg.end_ms = 46000;
+            bg.text = "backing";
+            lx.rich[0].bg_text = "backing";
+            lx.rich[0].bg_words.push_back(bg);
+            make_line(lx, 54.0, "Next line", 58.0, true);
+            const auto during_bg =
+                lyrics_clock::should_show_interlude_dots(lx, 45.0);
+            check(!during_bg.show && !during_bg.prev_finished &&
+                      std::string(during_bg.reason) == "bg_active",
+                  "active bg span suppresses dots and keeps previous line present");
+            const auto after_bg =
+                lyrics_clock::should_show_interlude_dots(lx, 47.0);
+            check(after_bg.show && after_bg.gap_qualifies && after_bg.prev_finished,
+                  "dots appear only after the bg span ends and fades in");
+            Lyrics short_gap = make_lyrics();
+            make_line(short_gap, 42.0, "Main line", 44.0, true);
+            short_gap.rich[0].bg_words.push_back(bg);
+            make_line(short_gap, 52.0, "Next line", 55.0, true);
+            check(!lyrics_clock::should_show_interlude_dots(short_gap, 47.0).show,
+                  "gap after bg span under 7 s is hidden");
+        }
+
+        // Mid-line / active sweep never shows dots; outro and unsynced never do.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 10.0, "Long active line", 20.0, true);
+            make_line(lx, 28.0, "Next line", 32.0, true);
+            check(!lyrics_clock::should_show_interlude_dots(lx, 15.0).show &&
+                      !lyrics_clock::should_show_interlude_dots(lx, 19.9).show &&
+                      !lyrics_clock::should_show_interlude_dots(lx, 20.2).show,
+                  "mid-line and active sweep never show dots");
+            Lyrics outro = make_lyrics();
+            make_line(outro, 10.0, "Final line", 15.0, true);
+            check(!lyrics_clock::should_show_interlude_dots(outro, 16.0).show &&
+                      !lyrics_clock::should_show_interlude_dots(outro, 25.0).show,
+                  "outro after final line hides dots");
+            Lyrics plain = make_lyrics(false);
+            make_line(plain, 10.0, "Plain line", 12.0, true);
+            make_line(plain, 20.0, "Plain next", 22.0, true);
+            check(!lyrics_clock::should_show_interlude_dots(plain, 5.0).show &&
+                      !lyrics_clock::should_show_interlude_dots(plain, 15.0).show,
+                  "unsynced plain lyrics never show dots");
+        }
+
+        // Optional cached vocal_density suppresses dots while vocals remain
+        // active across a timed gap, then allows them once the tail ends.
+        {
+            Lyrics lx = make_lyrics();
+            make_line(lx, 10.0, "Sung line", 12.0, true);
+            make_line(lx, 24.0, "After solo", 28.0, true);
+            check(lyrics_clock::should_show_interlude_dots(lx, 14.5).show,
+                  "gap shows without vocal density cache");
+            std::vector<float> density(30, 0.0f);
+            density[14] = 0.60f;
+            const auto suppressed = lyrics_clock::should_show_interlude_dots(
+                lx, 14.5, &density);
+            check(!suppressed.show,
+                  "active vocal density suppresses dots across the gap");
+            const auto resumed = lyrics_clock::should_show_interlude_dots(
+                lx, 16.0, &density);
+            check(resumed.show,
+                  "dots resume after the vocal tail while gap remains long");
+            std::vector<float> continuous(30, 0.5f);
+            check(!lyrics_clock::should_show_interlude_dots(
+                       lx, 15.0, &continuous)
+                       .show,
+                  "continuous vocal density keeps dots suppressed");
+        }
+
+        // Exact compact telemetry for a 7 s line-only pause vs a 12 s
+        // instrumental break (same formatter as CROSSFADE_LYRICS_DEBUG).
+        {
+            Lyrics pause = make_lyrics();
+            make_line(pause, 10.0, "Hello world", 10.0);
+            make_line(pause, 17.0, "Next", 17.0, true);
+            const auto ps = lyrics_clock::should_show_interlude_dots(pause, 13.0);
+            check(lyrics_clock::format_interlude_dots_telemetry(ps) ==
+                      "Dots: OFF | reason=line_only_guard | real_end=0 | "
+                      "prev=[10.00..11.90] | next=17.00 | raw_span=7.00 | "
+                      "eff_gap=5.10 | min=6.50",
+                  "7 s line-only telemetry exact");
+            Lyrics break_gap = make_lyrics();
+            make_line(break_gap, 10.0, "Sung line", 12.0, true);
+            make_line(break_gap, 22.0, "After solo", 25.0, true);
+            const auto bs = lyrics_clock::should_show_interlude_dots(
+                break_gap, 15.0);
+            check(lyrics_clock::format_interlude_dots_telemetry(bs) ==
+                      "Dots: ON | reason=gap | real_end=1 | "
+                      "prev=[10.00..12.00] | next=22.00 | raw_span=12.00 | "
+                      "eff_gap=10.00 | min=7.00",
+                  "12 s instrumental break telemetry exact");
+        }
+
+        // Studio Preview line-only start-to-start gap (6.97 s) must stay hidden,
+        // including right at the start of the first line; a real >=12 s gap shows.
+        {
+            Lyrics preview_pause = make_lyrics();
+            make_line(preview_pause, 33.56, "helo"); // no end_sec, no word spans
+            make_line(preview_pause, 40.53, "next line");
+            const auto at_start =
+                lyrics_clock::should_show_interlude_dots(preview_pause, 33.56);
+            const auto during =
+                lyrics_clock::should_show_interlude_dots(preview_pause, 35.0);
+            check(!at_start.show && !during.show,
+                  "Preview hides dots for 6.97 s line-only start-to-start span");
+
+            Lyrics preview_break = make_lyrics();
+            make_line(preview_break, 10.0, "solo");
+            make_line(preview_break, 22.0, "after break");
+            const auto long_gap =
+                lyrics_clock::should_show_interlude_dots(preview_break, 15.0);
+            check(long_gap.show && long_gap.gap_qualifies,
+                  "Preview shows dots for genuine >=12 s line-only instrumental break");
+        }
+    }
+
+    // ---- Verse finish / past-line settle helpers ----
+    {
+        check(near(lyrics_clock::clamp_vocal_end(10.0, 12.10, 12.0), 12.0,
+                   1e-6) &&
+                  near(lyrics_clock::handoff_span_fill(10.0, 12.10, 12.0, 12.0),
+                       1.0, 1e-6) &&
+                  near(lyrics_clock::handoff_span_fill(10.0, 12.10, 12.0, 11.5),
+                       0.75, 1e-6),
+              "fast line last_word overshoot clamps to next.start and reaches 1.0");
+        check(lyrics_clock::adaptive_sweep_tau(1.0) ==
+                      lyrics_clock::kSweepBaseTauSec &&
+                  lyrics_clock::adaptive_sweep_tau(0.20) <
+                      lyrics_clock::kSweepBaseTauSec &&
+                  lyrics_clock::adaptive_sweep_tau(0.05) <
+                      lyrics_clock::adaptive_sweep_tau(0.20) &&
+                  lyrics_clock::adaptive_sweep_tau(0.0) <=
+                      lyrics_clock::kSweepMinTauSec + 1e-9,
+              "adaptive sweep tau tightens under 220 ms remaining");
+
+        // Normalized word/syllable spans: internal syllable gaps are closed
+        // so the wipe never freezes mid-word; short inter-word gaps glide.
+        {
+            std::vector<LyricWord> ws(2);
+            ws[0].text = "hel";
+            ws[0].start_ms = 1000;
+            ws[0].end_ms = 1400;
+            LyricSyllable sa;
+            sa.text = "hel";
+            sa.start_ms = 1000;
+            sa.end_ms = 1050;
+            LyricSyllable sb;
+            sb.text = "lo";
+            sb.start_ms = 1300;
+            sb.end_ms = 1400;
+            ws[0].syllables = {sa, sb};
+            ws[1].text = "world";
+            ws[1].start_ms = 1700;
+            ws[1].end_ms = 1900;
+            const auto sp = lyrics_clock::build_word_sweep_spans(ws, 2.5, 2.5);
+            check(sp.size() == 2 &&
+                      near(sp[0].syllables[0].start_sec, 1.0, 1e-6) &&
+                      near(sp[0].syllables[0].end_sec, 1.3, 1e-6) &&
+                      near(sp[0].syllables[1].end_sec, 1.4, 1e-6),
+                  "syllable gap inside a word is closed");
+            check(near(sp[0].end_sec, 1.4, 1e-6) &&
+                      near(sp[1].start_sec, 1.7, 1e-6),
+                  "long inter-word gap is preserved (word completes)");
+
+            std::vector<LyricWord> short_gap(2);
+            short_gap[0].text = "one";
+            short_gap[0].start_ms = 1000;
+            short_gap[0].end_ms = 1200;
+            short_gap[1].text = "two";
+            short_gap[1].start_ms = 1300;
+            short_gap[1].end_ms = 1500;
+            const auto sg =
+                lyrics_clock::build_word_sweep_spans(short_gap, 2.0, 2.0);
+            check(near(sg[0].end_sec, 1.3, 1e-6),
+                  "short inter-word gap bridges for smooth sweep");
+
+            std::vector<LyricWord> broken(2);
+            broken[0].text = "bad";
+            broken[0].start_ms = 500;
+            broken[0].end_ms = 400; // reversed
+            broken[1].text = "end";
+            broken[1].start_ms = 800;
+            broken[1].end_ms = 3000; // overshoots the next line
+            const auto br =
+                lyrics_clock::build_word_sweep_spans(broken, 2.0, 2.0);
+            check(br[0].end_sec > br[0].start_sec &&
+                      near(br[1].end_sec, 2.0, 1e-6) &&
+                      br[1].syllables.empty(),
+                  "bad spans repaired and capped to next line");
+
+            // Spring: monotonic, no overshoot, settles smoothly.
+            lyrics_clock::SweepSpring spring{0.0f, 0.0f};
+            float prev_x = 0.0f;
+            bool monotonic = true, no_overshoot = true;
+            for (int k = 0; k < 90; ++k)
+            {
+                spring = lyrics_clock::sweep_spring_step(
+                    spring, 100.0f, 0.0f, 100.0f, 1.0f / 60.0f,
+                    lyrics_clock::kSweepBaseTauSec);
+                if (spring.x < prev_x - 1e-4f)
+                    monotonic = false;
+                if (spring.x > 100.001f)
+                    no_overshoot = false;
+                prev_x = spring.x;
+            }
+            check(monotonic && no_overshoot && spring.x > 99.5f &&
+                      std::isfinite(spring.v),
+                  "sweep spring is monotonic, overshoot-free and settles");
+        }
+
+        lyrics_clock::LineTransition tr;
+        tr.update(7, 3, true, false, 1.0 / 60.0);
+        check(tr.finish_t == 1.0f && tr.settle_t == 1.0f && !tr.animating(),
+              "active line handoff idle");
+        tr.update(7, 3, false, true, 0.0);
+        check(tr.animating() && near(tr.finish_t, 0.0, 1e-6) &&
+                  near(tr.settle_t, 0.0, 1e-6),
+              "active -> past starts finish/settle at zero");
+        for (int k = 0; k < 8; ++k)
+            tr.update(7, 3, false, true, 0.1);
+        check(tr.finish_t > 0.0f && tr.finish_t < 1.0f &&
+                  tr.settle_t == 0.0f && tr.animating(),
+              "outgoing verse lingers: hold colour/sweep window active");
+        tr.update(7, 3, false, true, 0.1); // elapsed 0.9
+        check(tr.settle_t == 0.0f, "accent holds before color fade starts");
+        tr.update(7, 3, false, true, 0.1); // elapsed 1.0
+        const float f_mid = tr.finish_t, s_mid = tr.settle_t;
+        check(f_mid > 0.5f && f_mid < 1.0f && s_mid > 0.0f && s_mid < 1.0f,
+              "color starts settling after the hold");
+        for (int k = 0; k < 6; ++k)
+            tr.update(7, 3, false, true, 0.1);
+        check(near(tr.finish_t, 1.0, 1e-5) && near(tr.settle_t, 1.0, 1e-5) &&
+                  !tr.animating(),
+              "finish/settle complete over the linger window");
+        // Backward seek / line click bumps epoch: settle resets cleanly.
+        tr.update(7, 4, false, true, 0.016);
+        check(tr.finish_t == 1.0f && tr.settle_t == 1.0f && !tr.animating(),
+              "seek_epoch reset clears finish/settle state cleanly");
+        lyrics_clock::LineTransition tr2;
+        tr2.update(8, 1, true, false, 0.016);
+        tr2.update(8, 1, false, true, 0.016);
+        tr2.update(8, 1, true, false, 0.016);
+        check(tr2.finish_t == 1.0f && tr2.settle_t == 1.0f && !tr2.animating(),
+              "line becoming active again clears handoff animation");
     }
 
     if (testutil::failures == 0)
