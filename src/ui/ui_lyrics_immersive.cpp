@@ -3631,15 +3631,29 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             }
         }
 
-        // Scrim plus a theme/cover colour blend: keeps the takeover readable in
-        // both day and night themes while making the artwork feel like part of
-        // the existing palette rather than a separate layer.
-        dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h),
-                          ui_with_alpha(ui_col(ui_c().bg),
-                                        (0.52f + 0.14f * day) * view_a));
-        dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h),
-                          ui_with_alpha(ui_col(mix4(tint, accent, 0.25f)),
-                                        0.10f * (1.0f - 0.45f * day) * view_a));
+        // Scrim plus theme/cover tint, composited into one full-screen fill:
+        // source-over of two constant translucent layers over dst is itself
+        // source-over with C = (C2*a2 + C1*a1*(1-a2)) / a, where
+        // a = 1 - (1-a1)*(1-a2). One less full-window blend pass per frame.
+        {
+            const float a1 = clampf((0.52f + 0.14f * day) * view_a, 0.0f, 1.0f);
+            const float a2 = clampf(0.10f * (1.0f - 0.45f * day) * view_a, 0.0f, 1.0f);
+            const float a_out = 1.0f - (1.0f - a1) * (1.0f - a2);
+            const ImVec4 c1 = ui_c().bg;
+            const ImVec4 c2 = mix4(tint, accent, 0.25f);
+            if (a_out > 0.0005f)
+            {
+                const float inv = 1.0f / a_out;
+                const float k1 = a1 * (1.0f - a2);
+                const float r = (c2.x * a2 + c1.x * k1) * inv;
+                const float g = (c2.y * a2 + c1.y * k1) * inv;
+                const float b = (c2.z * a2 + c1.z * k1) * inv;
+                dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h),
+                                  ImGui::ColorConvertFloat4ToU32(
+                                      ImVec4(clampf(r, 0.0f, 1.0f), clampf(g, 0.0f, 1.0f),
+                                             clampf(b, 0.0f, 1.0f), a_out)));
+            }
+        }
 
         // Centred ambient colour sampled from the artwork itself. The palette
         // is computed once when the cover is decoded; invalid bands fall back
