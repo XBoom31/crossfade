@@ -1,5 +1,4 @@
 #include "ui.h"
-#include "tunables.h"
 #include "ui_audio_reactive.h"
 #include "ui_backdrop.h"
 #include "ui_components.h"
@@ -3176,11 +3175,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
 
         const bool motion = ui_animations_enabled();
         bool animating = false;
-        // Discrete transitions / line follow motion use the soft transition
-        // cadence; continuous ambient reactiveness uses the slower immersive
-        // budget. Real input still gets the full display cadence via the
-        // main loop's activity grace.
-        bool crisp_motion = false;
 
         // Closing fades the takeover back to the app instead of cutting. The
         // app flips `lyrics_immersive` off on Esc/close; re-opening before the
@@ -3202,7 +3196,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             if (motion)
             {
                 animating = true;
-                crisp_motion = true;
             }
         }
         const float exit_a = g_imm.exiting ? (1.0f - ease_out(g_imm.exit)) : 1.0f;
@@ -3228,7 +3221,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             if (std::fabs(zen_target - g_imm.zen_t) > 0.002f)
             {
                 animating = true;
-                crisp_motion = true;
             }
             else
                 g_imm.zen_t = zen_target;
@@ -3363,7 +3355,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
         {
             g_imm.enter = std::min(1.0f, g_imm.enter + dt / kViewEnter);
             animating = true;
-            crisp_motion = true;
         }
         if (!motion)
             g_imm.enter = 1.0f;
@@ -3413,7 +3404,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             if (switch_age < switch_total + kLyricReveal + kLyricStagger * 8.0)
             {
                 animating = true;
-                crisp_motion = true;
             }
         }
         const bool transitioning = switch_age < switch_total &&
@@ -3466,7 +3456,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     (center_target - g_imm.center_from) *
                         ease_in_out((float)(age / glide));
                 animating = true;
-                crisp_motion = true;
             }
         }
 
@@ -3490,7 +3479,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             if (std::fabs(chrome_target - g_imm.chrome) > 0.002f)
             {
                 animating = true;
-                crisp_motion = true;
             }
         }
         const float chrome_a = clampf(g_imm.chrome, 0.0f, 1.0f);
@@ -3977,7 +3965,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             if (std::fabs(hover_target - s_cover_hover) > 0.005f)
             {
                 animating = true;
-                crisp_motion = true;
             }
         }
         const float cover_bass = reactive ? au.bass : 0.0f;
@@ -4217,7 +4204,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                                         ui_px(3.2f), ui_accent_u32(a * view_a), 14);
                 }
                 animating = true;
-                crisp_motion = true;
             }
         }
         else if (show_message)
@@ -4384,7 +4370,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                         else
                         {
                             animating = true;
-                            crisp_motion = true;
                         }
                     }
                 }
@@ -4421,7 +4406,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     else
                     {
                         animating = true;
-                        crisp_motion = true;
                     }
                 }
 
@@ -4589,7 +4573,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     if (std::fabs(trans_space_target - g_imm.trans_space_smooth) > 0.25f)
                     {
                         animating = true;
-                        crisp_motion = true;
                     }
                     else
                         g_imm.trans_space_smooth = trans_space_target;
@@ -4980,7 +4963,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                         if (std::fabs(lf_target - lf) > 0.02f)
                         {
                             animating = true;
-                            crisp_motion = true;
                         }
                         else
                             lf = lf_target;
@@ -5976,7 +5958,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             if (motion && rem < 0.35f)
             {
                 animating = true;
-                crisp_motion = true;
             }
         }
 
@@ -6011,7 +5992,6 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             if (motion && (hint_age < 0.35f || hint_age > 4.6f))
             {
                 animating = true;
-                crisp_motion = true;
             }
         }
 
@@ -6025,11 +6005,11 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             g_imm.exiting = false;
         }
 
-        if (state.lyrics_loading.load() || state.loading)
-            crisp_motion = crisp_motion || animating;
         if (animating)
-            set_lyrics_animating(true, crisp_motion ? tunable_int("ui.frame_lyrics_ms")
-                                                    : tunable_int("ui.frame_immersive_ms"));
+        {
+            ui_anim_request();
+            set_lyrics_animating(true);
+        }
         else
             set_lyrics_animating(false);
 

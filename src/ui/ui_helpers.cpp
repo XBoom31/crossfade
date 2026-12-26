@@ -1144,27 +1144,20 @@ void smooth_scroll_child()
 
 // Lyrics panel animation flag (see ui.h). Set by draw_lyrics_panel while its
 // auto-centre scroll or fade-in is in motion; consumed by the main loop to
-// hold frames (full rate for interactions, soft_ms for automatic motion).
-// Consuming (rather than just reading) means a panel that stops drawing --
-// e.g. the user switched to a non-list tab -- can't leave the loop pinned at
-// an animation cadence.
+// hold the display cadence. Consuming (rather than just reading) means a
+// panel that stops drawing -- e.g. the user switched to a non-list tab --
+// can't leave the loop pinned at the fast cadence.
 static bool g_lyrics_animating = false;
-static int g_lyrics_anim_soft_ms = 0;
 
-void set_lyrics_animating(bool active, int soft_ms)
+void set_lyrics_animating(bool active)
 {
     g_lyrics_animating = active;
-    if (active)
-        g_lyrics_anim_soft_ms = soft_ms;
 }
 
-bool is_lyrics_animating(int *soft_ms)
+bool is_lyrics_animating()
 {
     bool active = g_lyrics_animating;
-    if (soft_ms)
-        *soft_ms = g_lyrics_anim_soft_ms;
     g_lyrics_animating = false;
-    g_lyrics_anim_soft_ms = 0;
     return active;
 }
 
@@ -1173,32 +1166,16 @@ bool is_lyrics_animating(int *soft_ms)
 // ----------------------------------------------------------------------
 int g_ui_animation_level = 2;
 static bool g_ui_animating = false;
-static bool g_ui_anim_fast = false;
-static int g_ui_anim_soft_ms = 0;
 
 void ui_anim_request()
 {
     g_ui_animating = true;
-    g_ui_anim_fast = true;
-    g_ui_anim_soft_ms = 0;
 }
 
-void ui_anim_request_soft(int soft_ms)
-{
-    g_ui_animating = true;
-    // A full-rate request from the same frame always wins.
-    if (!g_ui_anim_fast)
-        g_ui_anim_soft_ms = soft_ms > 0 ? soft_ms : 50;
-}
-
-bool is_ui_animating(int *soft_ms)
+bool is_ui_animating()
 {
     bool active = g_ui_animating;
-    if (soft_ms)
-        *soft_ms = g_ui_anim_soft_ms;
     g_ui_animating = false;
-    g_ui_anim_fast = false;
-    g_ui_anim_soft_ms = 0;
     return active;
 }
 

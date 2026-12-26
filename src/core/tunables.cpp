@@ -146,13 +146,7 @@ const std::vector<TunableDef> &build_defs()
 
         // ---- Interface ------------------------------------------------
         TUNE_I("ui.frame_playback_ms", "Interface", "Frame: playing",
-               "Frame budget during steady playback, ms.", 250, 16, 1000),
-        TUNE_I("ui.frame_lyrics_ms", "Interface", "Frame: lyrics motion",
-               "Frame budget for automatic lyric follow motion, ms.", 50, 16, 250),
-        TUNE_I("ui.frame_immersive_ms", "Interface", "Frame: immersive ambience",
-               "Frame budget for continuous immersive ambience, ms.", 250, 16, 250),
-        TUNE_I("ui.frame_ambient_ms", "Interface", "Frame: slow ambient motion",
-               "Frame budget for slow ambient backdrop motion, ms.", 50, 16, 250),
+               "Frame budget during steady playback, ms.", 100, 16, 1000),
         TUNE_I("ui.frame_idle_ms", "Interface", "Frame: idle",
                "Frame budget when nothing is happening, ms.", 1000, 100, 10000),
         TUNE_I("ui.frame_safety_ms", "Interface", "Frame: safety",

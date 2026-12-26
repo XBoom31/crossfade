@@ -2852,6 +2852,9 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     g_anim.wait_key = -1;
                     g_anim.wait_presence = 0.0f;
                 }
+                if (g_anim.wait_key >= 0 && ui_animations_enabled() &&
+                    (live_wait_key < 0 || state.playing.load()))
+                    morphing = true;
 
                 if (g_anim.wait_key == 0)
                 {
@@ -3518,16 +3521,12 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
             if (seek_requested)
                 player.seek(seek_pos);
 
-            // Keep the main loop at 60 FPS while any of it is in motion. The
-            // morph must be included: without it a verse change would render
-            // at the slow playback cadence and look choppy. auto_scroll and
-            // the interlude-dots row are animation latches, not proof of
-            // motion: once the line morph and scroll have settled, only the
-            // seek bar advances, so the slow playback cadence is enough.
+            // Keep the main loop at the display cadence while any of it is
+            // in motion. The morph must be included: without it a verse
+            // change would render at the slow playback cadence and look choppy.
             set_lyrics_animating(ui_animations_enabled() &&
-                                     (scroll_anim || alpha < 1.0f || morphing ||
-                                      resync_moving),
-                                 tunable_int("ui.frame_lyrics_ms"));
+                                 (scroll_anim || alpha < 1.0f || morphing ||
+                                  g_anim.auto_scroll || resync_moving));
         }
     }
 
