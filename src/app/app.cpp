@@ -4071,6 +4071,7 @@ int app_run(int argc, char **argv)
                  g_state.video_loading.load() || g_state.video_page_alpha > 0.001f ||
                  (now - last_render_time) > std::chrono::seconds(tunable_int("ui.render_safety_sec"))) &&
                 !g_window_hidden;
+            const auto frame_work_start = std::chrono::steady_clock::now();
             if (want_render)
             {
             if (frame_trace)
@@ -4471,17 +4472,16 @@ int app_run(int argc, char **argv)
             last_render_time = std::chrono::steady_clock::now();
             }
 
-            // Don't spin: schedule the next frame at a whole interval out --
-            // but anchor the deadline to the START of this frame, not to the
-            // moment the GL swap returned. With vsync on, SDL_GL_SwapWindow()
-            // already parks the thread until the next vblank (~16.7 ms on a
-            // 60 Hz display). Timing the interval from after the swap stacked
-            // a full 16 ms sleep on top of that block: a 33 ms cycle, i.e. a
-            // hard ~30 FPS cap (and worse once a frame takes >1 ms to build).
-            // Mesa/compositing WMs on Linux return from the swap immediately,
-            // which is why the old code looked fine there and only Windows
-            // (WGL honours swap interval 1) appeared to drop frames.
-            next_frame = frame_start_tp + interval_duration;
+            // Don't spin: schedule the next frame one whole interval from the
+            // start of this frame's work (after the wait), not from the start
+            // of the loop iteration that slept up to it. Anchoring to the
+            // pre-wait timestamp made next_frame land on the frame that had
+            // just been rendered, so slow cadences rendered a second frame
+            // immediately (one frame per wake became two, doubling GPU/CPU).
+            // Still anchored before the swap so WGL's vsync block does not
+            // stack on top of the interval (which used to cap active motion
+            // at ~30 FPS).
+            next_frame = frame_work_start + interval_duration;
             if (frame_trace)
                 finish_frame(want_render, std::chrono::steady_clock::now(),
                              (float)interval_ms);
