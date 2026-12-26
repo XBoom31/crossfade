@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(crossfade VERSION 0.8.2 LANGUAGES C CXX)
+project(crossfade VERSION 0.8.3 LANGUAGES C CXX)
 
 # Public Discord application id for Rich Presence. Empty means the built-in
 # toggle stays disabled; set -DCROSSFADE_DISCORD_CLIENT_ID=<id> to ship one.

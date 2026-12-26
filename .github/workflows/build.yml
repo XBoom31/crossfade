@@ -165,7 +165,9 @@ jobs:
           cp p100-backend.py p100-backend-oauth.py requirements.txt "dist/${PKG}/"
           cp -r py "dist/${PKG}/"
           cp -r assets/fonts "dist/${PKG}/assets-fonts"
-          cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png "dist/${PKG}/assets-fonts/"
+          cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png \
+             assets/crossfade-logo-dark-860.png assets/crossfade-logo-light-860.png \
+             "dist/${PKG}/assets-fonts/"
           cp packaging/crossfade.desktop "dist/${PKG}/"
           cp README.md LICENSE THIRD-PARTY-NOTICES.md "dist/${PKG}/"
           mkdir -p "dist/${PKG}/runtime"
@@ -190,7 +192,9 @@ jobs:
           cp -r assets/fonts "$STAGE/usr/share/crossfade/assets/"
           mkdir -p "$STAGE/usr/share/crossfade/runtime"
           cp -r runtime/ejs "$STAGE/usr/share/crossfade/runtime/ejs"
-          cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png "$STAGE/usr/share/crossfade/assets/"
+          cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png \
+             assets/crossfade-logo-dark-860.png assets/crossfade-logo-light-860.png \
+             "$STAGE/usr/share/crossfade/assets/"
           cp packaging/crossfade.desktop "$STAGE/usr/share/applications/"
           cp assets/crossfade.svg "$STAGE/usr/share/icons/hicolor/scalable/apps/"
           chmod +x packaging/linux/after-install.sh
@@ -222,7 +226,9 @@ jobs:
           cp -r assets/fonts AppDir/usr/share/crossfade/assets/
           mkdir -p AppDir/usr/share/crossfade/runtime
           cp -r runtime/ejs AppDir/usr/share/crossfade/runtime/ejs
-          cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png AppDir/usr/share/crossfade/assets/
+          cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png \
+             assets/crossfade-logo-dark-860.png assets/crossfade-logo-light-860.png \
+             AppDir/usr/share/crossfade/assets/
           cp packaging/crossfade.desktop AppDir/usr/share/applications/
           cp assets/crossfade.svg AppDir/usr/share/icons/hicolor/scalable/apps/
           sudo apt-get install -y librsvg2-bin >/dev/null 2>&1 || true
@@ -422,7 +428,7 @@ jobs:
           Copy-Item assets/fonts "$root/share/crossfade/assets/fonts" -Recurse
           New-Item -ItemType Directory -Path "$root/share/crossfade/runtime" -Force | Out-Null
           Copy-Item runtime/ejs "$root/share/crossfade/runtime/ejs" -Recurse
-          Copy-Item -Path assets/crossfade-mark-dark-256.png,assets/crossfade-mark-light-256.png -Destination "$root/share/crossfade/assets/"
+          Copy-Item -Path assets/crossfade-mark-dark-256.png,assets/crossfade-mark-light-256.png,assets/crossfade-logo-dark-860.png,assets/crossfade-logo-light-860.png -Destination "$root/share/crossfade/assets/"
           Copy-Item win32/crossfade.ico "$root/bin/crossfade.ico"
           Copy-Item README.md, LICENSE, THIRD-PARTY-NOTICES.md "$root/"
           # The one-click installer downloads this exact filename from the

@@ -2,6 +2,38 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.8.3 - 2026-12-26
+
+### New
+
+- **New app artwork.** Red-mark app icon, window icons, tray icon and brand
+  assets across Windows and Linux packages, with a horizontal logo lockup in
+  the expanded sidebar (the standalone mark remains in the collapsed rail).
+- **Measured loudness normalization.** Optional EBU R128 per-track gain from
+  ffmpeg `ebur128` integrated LUFS and true peak, cached under `loudness/`,
+  with target/ceiling controls and a smooth ~2 second mid-track gain ramp.
+- **Windows system tray icon.** Closing the window leaves crossfade in the
+  notification area; click to restore, right-click for Show, Play/Pause, Next,
+  Previous and Quit. Re-registers after Explorer restarts.
+- **Discord Rich Presence support** via Unix socket or Windows named pipe
+  (enabled when built with an application id).
+
+### Fixes
+
+- **Audit hardening** across playback state, crossfade, MPRIS/SMTC, battery
+  detection, settings atomic persistence/backup recovery, lyrics retry and
+  force refresh, SQLite library recovery/backups, safe mode, warm start,
+  diagnostics and party mode.
+- **Windows process and packaging hardening:** wide/Unicode paths and argv,
+  hidden helper processes, owner-only credential files, hashed installer
+  verification, uninstaller and GPL notices.
+- **Lyrics panel:** restored backdrop-sampled top/bottom fade gradients,
+  rebalanced active/upcoming/past line colors for both themes, and kept sung
+  word highlights the same color once the sweep moves on.
+- **UI and branding:** lowercase `crossfade` identity throughout, refreshed
+  README and screenshots, crisp pixel-snapped sidebar logo rendering, and
+  release packaging now includes all sidebar logo assets.
+
 ## 0.8.2 - 2026-12-26
 
 ### New
