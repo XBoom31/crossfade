@@ -2,6 +2,31 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.8.4 - 2026-12-26
+
+### New
+
+- **Discord Rich Presence is configured out of the box** with the built-in
+  crossfade application id, a default Rich Presence asset fallback and album
+  art URLs, while `P100_DISCORD_CLIENT_ID` and `-DCROSSFADE_DISCORD_CLIENT_ID`
+  still allow custom applications.
+- **Static-layer GPU caching and cached shell composition.** The ambient
+  backdrop, sidebar, content header and Home feed are snapshotted as GPU
+  regions and composed into one cached full-window texture, presented with a
+  single blit on steady frames. Identical idle frames are skipped, while
+  hover, scrolling, search, popups, playback, theme/backdrop and resize
+  changes invalidate the affected layers immediately.
+- **Immersive lyrics rendering optimizations.** Collapsed the immersive
+  background into one pass, merged scrim layers, batched half-resolution glow
+  blooms into a single layer, and reduced glow tessellation and faint overdraw.
+
+### Fixes
+
+- **Much lower CPU/GPU cost during steady playback while keeping normal-mode
+  animations at the monitor refresh rate.** Low-power and steady playback use
+  lighter pacing, frame scheduling no longer stacks wait time onto the swap
+  interval, and per-frame lyric and immersive-panel work was trimmed.
+
 ## 0.8.3 - 2026-12-26
 
 ### New
