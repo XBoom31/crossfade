@@ -2,6 +2,38 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.8.2 - 2026-12-26
+
+### New
+
+- **Playlists workspace redesign.** Three-column playlist layout with a
+  dedicated sidebar, playlist hero, shared filter/sort pill controls, drag
+  reordering, inline rename, duplicate-safe active rows and explicit YouTube
+  sync states (`Sync to YouTube` → spinning `Syncing…` → `Synced`).
+- **Shared track-row rendering across the app.** Downloads and Up Next now use
+  the same row component and column system as Home, Liked, History, Radio,
+  Playlists, Artists, Stats, Albums, Podcasts and YouTube playlists.
+- **Adaptive album columns.** Lists show `ALBUM` whenever real album metadata
+  exists; Home now parses album-backed Song mixes rows and hydrates missing
+  durations.
+- **Missing-download album repair.** Settings → Library → Repair cached songs
+  fills albums from local caches first and then slowly, resumably looks up the
+  rest through YouTube Music with failure cut-off and cached misses.
+- **Central dynamic flavour-text bank.** Jokes and taglines are pulled from
+  `src/ui/jokes.h`, roll per visit/track/episode instead of locking for the
+  whole session, and now live in page heroes/section meta instead of redundant
+  page headings.
+
+### Fixes
+
+- Individual artist credits split again on `&`, `feat.`, `ft.`, `x`, `with`
+  and commas/semicolons so multi-artist tracks open each artist separately.
+- Removed duplicated generic page headings above pages that already have a
+  hero or section title (Radio, Podcasts, Party, Stats, Albums, Artists,
+  Up Next and YouTube Library).
+- Studio project persistence, ONNX/DirectML align and AutoMix analysis worker
+  updates, plus expanded test coverage across the affected modules.
+
 ## 0.8.1 - 2026-12-22
 
 ### New
