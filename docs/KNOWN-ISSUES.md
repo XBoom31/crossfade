@@ -58,9 +58,9 @@ uncompressed-size sanity checks, not a total-size cap.
   measures integrated loudness and true peak with ffmpeg `ebur128`, caches it
   under `<config>/loudness/`, and applies a static gain limited by the target
   LUFS/true-peak ceiling (no album gain and no ReplayGain tag parsing). A
-  first-time uncached stream is analyzed in the background, so its gain takes
-  effect once that analysis finishes; long remote streams are measured after
-  they land in the cache. The setting's legacy JSON key remains
+  first-time uncached stream is analyzed in the background, so its gain ramps
+  in smoothly once that analysis finishes; long remote streams are measured
+  after they land in the cache. The setting's legacy JSON key remains
   `volume_normalization`.
 - **Auto-Sync models are not bundled or downloaded.** ONNX Runtime may be
   bundled/linked, but MMS/wav2vec2, vocal-separation and beat models must be

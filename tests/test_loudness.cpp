@@ -127,6 +127,27 @@ int main()
               "unmeasured track has no gain");
     }
 
+    // Gain ramps move monotonically and settle without overshoot.
+    {
+        double g = 0.0;
+        bool monotonic = true;
+        for (int i = 0; i < 20; ++i)
+        {
+            const double prev = g;
+            g = loudness::smooth_gain_step(g, -7.0, 0.02);
+            if (g > prev + 1e-9 || g < -7.0 - 1e-9)
+                monotonic = false;
+        }
+        check(monotonic, "gain ramp monotonic without overshoot");
+        check(g < -6.0 && g > -7.0, "gain ramp settles towards target");
+        check(loudness::smooth_gain_step(3.0, 0.0, 0.0) == 3.0,
+              "zero-dt gain step unchanged");
+        double d = -4.0;
+        for (int i = 0; i < 40; ++i)
+            d = loudness::smooth_gain_step(d, 0.0, 0.02);
+        check(std::fabs(d) < 0.05, "gain ramp-down reaches unity");
+    }
+
     // Cache round-trip and stale local-file detection.
     fs::path root = testutil::make_config_dir("crossfade-loudness-test");
     loudness::clear_memory_cache();

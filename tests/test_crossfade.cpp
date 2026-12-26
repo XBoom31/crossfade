@@ -95,16 +95,16 @@ int main()
     Settings s;
     check(crossfade::audio_filter(s).empty(), "filter off");
     s.volume_normalization = true;
-    check(crossfade::audio_filter(s).empty(),
-          "normalization without a measurement adds no filter");
-    check(crossfade::audio_filter(s, "", -7.25) == "volume=volume=-7.25dB",
+    check(crossfade::audio_filter(s) == "@loudness:volume=volume=0.00dB",
+          "normalization keeps a named loudness filter at unity before measurement");
+    check(crossfade::audio_filter(s, "", -7.25) == "@loudness:volume=volume=-7.25dB",
           "measured static loudness gain filter");
     check(crossfade::audio_filter(s, "treble=g=-4:f=6500", -7.25) ==
-              "lavfi=[volume=volume=-7.25dB,treble=g=-4:f=6500]",
+              "@loudness:volume=volume=-7.25dB,treble=g=-4:f=6500",
           "warm filter extra chain appended once");
     check(crossfade::audio_filter(s, "treble=g=-4:f=6500", 0.0) ==
-              "treble=g=-4:f=6500",
-          "warm filter works without loudness gain");
+              "@loudness:volume=volume=0.00dB,treble=g=-4:f=6500",
+          "warm filter works with unity loudness gain");
     {
         Settings plain;
         check(crossfade::audio_filter(plain, "treble=g=-4:f=6500", -7.25) ==
@@ -142,9 +142,10 @@ int main()
 
     s.volume_normalization = true;
     const std::string both = crossfade::audio_filter(s, "", -6.0);
-    check(both.rfind("lavfi=[volume=volume=-6.00dB,equalizer=f=20.0", 0) == 0,
+    check(both.rfind("@loudness:volume=volume=-6.00dB,lavfi=[equalizer=f=20.0", 0) == 0,
           "filter normalization first");
-    check(both.find("volume=volume=-6.00dB,equalizer=") != std::string::npos,
+    check(both.find("@loudness:volume=volume=-6.00dB,lavfi=[") == 0 &&
+              both.find("equalizer=f=20.0") != std::string::npos,
           "filter eq after comma");
 
     // Echo rides in the same filter graph and stays silent while disabled.

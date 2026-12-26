@@ -87,10 +87,19 @@ struct Gains
 // Perceptually even constant-power ramp. `progress` is 0..1.
 Gains gains(double progress);
 
-// mpv audio filter chain for measured loudness gain, equalizer and echo.
-// loudness_gain_db is the static per-track EBU R128 gain from
-// loudness::gain_for_track(); it is only emitted when volume_normalization is
-// enabled and the measurement is significant.
+// Structural mpv audio filter chain (silence trim, EQ, room EQ, tone, echo,
+// extra chain) without the loudness gain filter.
+std::string audio_filter_base(const Settings &settings,
+                              const std::string &extra_chain = std::string());
+
+// Prefix a chain with the named `@loudness:volume=volume=...dB` filter. The
+// name lets the app update the gain live via mpv's `af-command` without
+// rebuilding the rest of the chain. Returns the bare loudness filter when the
+// base chain is empty.
+std::string with_loudness_filter(const std::string &base_chain,
+                                 double loudness_gain_db);
+
+// Complete chain: base + loudness filter when volume_normalization is on.
 std::string audio_filter(const Settings &settings,
                          const std::string &extra_chain = std::string(),
                          double loudness_gain_db = 0.0);

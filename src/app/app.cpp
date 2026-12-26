@@ -3132,8 +3132,9 @@ int app_run(int argc, char **argv)
                         g_player->set_stream_record("");
                     }
 
-                    g_player->play(req.path);
                     g_main_deck_track_id = req.id;
+                    g_player->play(req.path);
+                    apply_audio_chain_now(false, false);
                     // Local/cached tracks were measured by the resolve worker.
                     // For a remote stream, analyze the URL in the background
                     // (skip very long podcasts/mixes to avoid a second full

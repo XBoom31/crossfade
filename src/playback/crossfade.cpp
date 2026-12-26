@@ -58,8 +58,7 @@ Gains gains(double progress)
     return g;
 }
 
-std::string audio_filter(const Settings &s, const std::string &extra_chain,
-                         double loudness_gain_db)
+std::string audio_filter_base(const Settings &s, const std::string &extra_chain)
 {
     // Everything that shapes the response goes into one chain. mpv bridges
     // each top-level `af` filter through libavfilter separately, and every
@@ -74,17 +73,6 @@ std::string audio_filter(const Settings &s, const std::string &extra_chain,
             chain += ',';
         chain += filter;
     };
-    // Measured track gain first: a static EBU R128 offset, never a dynamic
-    // within-track loudnorm. Faded crossfade decks then only scale it with
-    // mpv's volume ramp.
-    if (s.volume_normalization && std::isfinite(loudness_gain_db) &&
-        std::fabs(loudness_gain_db) >= 0.05)
-    {
-        char gain[64];
-        std::snprintf(gain, sizeof(gain), "volume=volume=%.2fdB",
-                      (double)loudness_gain_db);
-        append_chain(gain);
-    }
     if (s.skip_silence)
     {
         // Leading silence only. `stop_periods` would buffer the whole stream
@@ -156,5 +144,27 @@ std::string audio_filter(const Settings &s, const std::string &extra_chain,
     if (chain.find(',') == std::string::npos)
         return chain; // a single filter is already one bridge
     return "lavfi=[" + chain + "]";
+}
+
+std::string with_loudness_filter(const std::string &base_chain,
+                                 double loudness_gain_db)
+{
+    if (!std::isfinite(loudness_gain_db))
+        loudness_gain_db = 0.0;
+    char gain[80];
+    std::snprintf(gain, sizeof(gain), "@loudness:volume=volume=%.2fdB",
+                  (double)loudness_gain_db);
+    if (base_chain.empty())
+        return gain;
+    return std::string(gain) + "," + base_chain;
+}
+
+std::string audio_filter(const Settings &s, const std::string &extra_chain,
+                         double loudness_gain_db)
+{
+    const std::string base = audio_filter_base(s, extra_chain);
+    if (!s.volume_normalization)
+        return base;
+    return with_loudness_filter(base, loudness_gain_db);
 }
 } // namespace crossfade

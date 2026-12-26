@@ -2293,6 +2293,7 @@ void start_manual_crossfade(const Track &t, int index,
     g_cf.start = std::chrono::steady_clock::now();
     g_fade_deck_track_id = t.id;
     ensure_track_loudness_async(t.id, cached_path);
+    apply_audio_chain_now(false, false);
     g_fade_player->play(cached_path);
 
     prefetch_next_track();
@@ -2327,6 +2328,246 @@ bool try_start_manual_crossfade(const Track &t, int index)
 
     start_manual_crossfade(t, index, cached, cf);
     return true;
+}
+
+
+static int g_applied_pitch_correction = -1;
+// Per-player loudness gain state. The filters are keyed by MpvPlayer
+// pointer because the two player objects swap deck roles after a fade.
+// Gain changes while a track is playing (first uncached stream analysis,
+// target/ceiling edits) ramp via mpv's af-command instead of rebuilding
+// the filter chain, so the volume never jumps abruptly.
+struct LoudnessDeck
+{
+    bool initialized = false;
+    bool has_filter = false;
+    std::string track_id;
+    std::string base_chain;
+    double current_db = 0.0;
+    double target_db = 0.0;
+    std::chrono::steady_clock::time_point last_step{};
+};
+static std::unordered_map<MpvPlayer *, LoudnessDeck> s_loudness_decks;
+
+bool apply_audio_chain_now(bool scaletempo, bool log_chain)
+{
+    bool loudness_ramping = false;
+    bool loudness_wake = false;
+    const bool pitch_correction =
+        scaletempo ? false : !g_state.settings.playback_pitch_follows_speed;
+    bool ok = true;
+    if (g_applied_pitch_correction != (int)pitch_correction)
+    {
+        g_applied_pitch_correction = (int)pitch_correction;
+        ok = g_player->set_pitch_correction(pitch_correction) && ok;
+        ok = g_fade_player->set_pitch_correction(pitch_correction) && ok;
+    }
+    // Audio filters (measured loudness gain + EQ + echo): per-deck chains
+    // because the outgoing and incoming tracks can have different LUFS.
+    // SmoothFilterFade adds a gentle warm treble shelf for its short blend.
+    const bool warm_filter =
+        (g_cf.pending.load() || g_cf.active.load()) && g_cf.automix_active &&
+        g_cf.mix_plan.use_warm_filter;
+    const std::string extra = warm_filter ? "treble=g=-4:f=6500" : std::string();
+    std::string base_chain = crossfade::audio_filter_base(g_state.settings, extra);
+    if (scaletempo)
+    {
+        // Prefer mild scaletempo over scaletempo2 for 0.92x-1.08x BeatMatch.
+        if (!base_chain.empty())
+            base_chain += ",";
+        base_chain += "scaletempo";
+    }
+    const auto now = std::chrono::steady_clock::now();
+    auto apply_deck = [&](MpvPlayer *player, const std::string &track_id) -> bool {
+        bool deck_ok = true;
+        LoudnessDeck &st = s_loudness_decks[player];
+        const bool want_norm =
+            g_state.settings.volume_normalization && !track_id.empty();
+        double wanted_db = 0.0;
+        if (want_norm)
+        {
+            const loudness::Gain g = loudness::gain_for_track(track_id);
+            wanted_db = g.available ? g.gain_db : 0.0;
+        }
+        const bool track_changed = !st.initialized || st.track_id != track_id;
+        const bool base_changed = !st.initialized || st.base_chain != base_chain;
+
+        if (want_norm)
+        {
+            if (!st.has_filter)
+            {
+                if (track_changed)
+                {
+                    // Start a new track at its measured gain: no fade from
+                    // the previous track's loudness.
+                    st.current_db = wanted_db;
+                    st.target_db = wanted_db;
+                    deck_ok = player->set_af(crossfade::with_loudness_filter(
+                                  base_chain, wanted_db)) && deck_ok;
+                }
+                else
+                {
+                    // Toggled on mid-track: begin at unity and ramp in.
+                    st.current_db = 0.0;
+                    st.target_db = wanted_db;
+                    deck_ok = player->set_af(crossfade::with_loudness_filter(
+                                  base_chain, 0.0)) && deck_ok;
+                    if (std::fabs(wanted_db) > 0.01)
+                    {
+                        loudness_ramping = true;
+                        loudness_wake = true;
+                    }
+                }
+                st.initialized = true;
+                st.has_filter = true;
+                st.track_id = track_id;
+                st.base_chain = base_chain;
+                st.last_step = now;
+                return deck_ok;
+            }
+            if (track_changed)
+            {
+                st.current_db = wanted_db;
+                st.target_db = wanted_db;
+                deck_ok = player->set_af(crossfade::with_loudness_filter(
+                              base_chain, wanted_db)) && deck_ok;
+                st.base_chain = base_chain;
+                st.track_id = track_id;
+                st.last_step = now;
+                return deck_ok;
+            }
+            if (base_changed)
+            {
+                // EQ/tone/echo/scaletempo changed mid-track: preserve the
+                // current loudness gain while rebuilding the rest.
+                deck_ok = player->set_af(crossfade::with_loudness_filter(
+                              base_chain, st.current_db)) && deck_ok;
+                st.base_chain = base_chain;
+            }
+            if (wanted_db != st.target_db)
+            {
+                // Wait one frame before ramping so an idle gap does not
+                // turn the first exponential step into a jump.
+                st.target_db = wanted_db;
+                st.last_step = now;
+                if (std::fabs(st.target_db - st.current_db) > 0.01)
+                {
+                    loudness_ramping = true;
+                    loudness_wake = true;
+                }
+                st.initialized = true;
+                return deck_ok;
+            }
+            const double diff = st.target_db - st.current_db;
+            if (std::fabs(diff) <= 0.01)
+            {
+                st.initialized = true;
+                return deck_ok;
+            }
+            loudness_ramping = true;
+            double dt = std::chrono::duration<double>(now - st.last_step).count();
+            dt = std::clamp(dt, 0.0, 0.1);
+            if (dt < 0.02)
+            {
+                st.initialized = true;
+                return deck_ok;
+            }
+            st.last_step = now;
+            // ~95% settled in 300 ms (exponential, perceptually smooth).
+            double next = loudness::smooth_gain_step(st.current_db, st.target_db, dt);
+            if (std::fabs(next - st.current_db) >= 0.01)
+            {
+                st.current_db = next;
+                deck_ok = player->set_loudness_gain_db(next) && deck_ok;
+            }
+            st.initialized = true;
+            return deck_ok;
+        }
+
+        // Normalization is off (or no track on this deck): ramp down
+        // smoothly before removing the loudness filter, except at a track
+        // boundary where the old gain no longer applies.
+        if (!st.has_filter)
+        {
+            if (base_changed)
+            {
+                deck_ok = player->set_af(base_chain) && deck_ok;
+                st.base_chain = base_chain;
+            }
+            st.initialized = true;
+            st.track_id = track_id;
+            st.current_db = 0.0;
+            st.target_db = 0.0;
+            return deck_ok;
+        }
+        if (track_changed)
+        {
+            deck_ok = player->set_af(base_chain) && deck_ok;
+            st.base_chain = base_chain;
+            st.track_id = track_id;
+            st.current_db = 0.0;
+            st.target_db = 0.0;
+            st.has_filter = false;
+            st.initialized = true;
+            st.last_step = now;
+            return deck_ok;
+        }
+        if (st.target_db != 0.0)
+        {
+            st.target_db = 0.0;
+            st.last_step = now;
+            if (std::fabs(st.current_db) > 0.01)
+            {
+                loudness_ramping = true;
+                loudness_wake = true;
+            }
+            return deck_ok;
+        }
+        if (std::fabs(st.current_db) <= 0.01)
+        {
+            deck_ok = player->set_af(base_chain) && deck_ok;
+            st.base_chain = base_chain;
+            st.current_db = 0.0;
+            st.has_filter = false;
+            return deck_ok;
+        }
+        loudness_ramping = true;
+        double dt = std::chrono::duration<double>(now - st.last_step).count();
+        dt = std::clamp(dt, 0.0, 0.1);
+        if (dt < 0.02)
+            return deck_ok;
+        st.last_step = now;
+        double next = loudness::smooth_gain_step(st.current_db, 0.0, dt);
+        if (std::fabs(next) < 0.05)
+        {
+            deck_ok = player->set_af(base_chain) && deck_ok;
+            st.base_chain = base_chain;
+            st.current_db = 0.0;
+            st.has_filter = false;
+        }
+        else
+        {
+            st.current_db = next;
+            deck_ok = player->set_loudness_gain_db(next) && deck_ok;
+        }
+        return deck_ok;
+    };
+    ok = apply_deck(g_player.get(), g_main_deck_track_id) && ok;
+    ok = apply_deck(g_fade_player.get(), g_fade_deck_track_id) && ok;
+    if (loudness_ramping)
+        ui_anim_request();
+    if (loudness_wake)
+    {
+        SDL_Event wake{};
+        wake.type = SDL_USEREVENT;
+        SDL_PushEvent(&wake);
+    }
+    if (log_chain || !ok)
+        automix_log(std::string("af chain base=\"") + base_chain +
+                    "\" pitch_correction=" + (pitch_correction ? "1" : "0") +
+                    " scaletempo=" + (scaletempo ? "1" : "0") +
+                    " ok=" + (ok ? "1" : "0"));
+    return ok;
 }
 
 
@@ -2371,65 +2612,7 @@ void maybe_start_crossfade()
     const bool with_scaletempo =
         active_beatmatch && !g_state.settings.audio_exclusive &&
         !power::low_power() && !g_state.settings.playback_pitch_follows_speed;
-    static int g_applied_pitch_correction = -1;
-    // Keyed by the player object, not by deck role: the two MpvPlayer objects
-    // swap roles after every crossfade.
-    static std::unordered_map<MpvPlayer *, std::string> s_applied_af;
-    auto apply_audio_chain = [&](bool scaletempo, bool log_chain = false) -> bool {
-        const bool pitch_correction =
-            scaletempo ? false : !g_state.settings.playback_pitch_follows_speed;
-        bool ok = true;
-        if (g_applied_pitch_correction != (int)pitch_correction)
-        {
-            g_applied_pitch_correction = (int)pitch_correction;
-            ok = g_player->set_pitch_correction(pitch_correction) && ok;
-            ok = g_fade_player->set_pitch_correction(pitch_correction) && ok;
-        }
-        // Audio filters (measured loudness gain + EQ + echo): per-deck chains
-        // because the outgoing and incoming tracks can have different LUFS.
-        // SmoothFilterFade adds a gentle warm treble shelf for its short blend.
-        const bool warm_filter =
-            (g_cf.pending.load() || g_cf.active.load()) && g_cf.automix_active &&
-            g_cf.mix_plan.use_warm_filter;
-        const std::string extra = warm_filter ? "treble=g=-4:f=6500" : std::string();
-        auto gain_for = [&](const std::string &track_id) -> double {
-            if (!g_state.settings.volume_normalization || track_id.empty())
-                return 0.0;
-            const loudness::Gain g = loudness::gain_for_track(track_id);
-            return g.available ? g.gain_db : 0.0;
-        };
-        std::string main_af = crossfade::audio_filter(
-            g_state.settings, extra, gain_for(g_main_deck_track_id));
-        std::string fade_af = crossfade::audio_filter(
-            g_state.settings, extra, gain_for(g_fade_deck_track_id));
-        if (scaletempo)
-        {
-            // Prefer mild scaletempo over scaletempo2 for 0.92x-1.08x BeatMatch.
-            if (!main_af.empty())
-                main_af += ",";
-            main_af += "scaletempo";
-            if (!fade_af.empty())
-                fade_af += ",";
-            fade_af += "scaletempo";
-        }
-        auto apply_to = [&](MpvPlayer *player, const std::string &af) {
-            auto it = s_applied_af.find(player);
-            if (it == s_applied_af.end() || it->second != af)
-            {
-                s_applied_af[player] = af;
-                ok = player->set_af(af) && ok;
-            }
-        };
-        apply_to(g_player.get(), main_af);
-        apply_to(g_fade_player.get(), fade_af);
-        if (log_chain || !ok)
-            automix_log("af chain main=\"" + main_af + "\" fade=\"" + fade_af +
-                        "\" pitch_correction=" + (pitch_correction ? "1" : "0") +
-                        " scaletempo=" + (scaletempo ? "1" : "0") +
-                        " ok=" + (ok ? "1" : "0"));
-        return ok;
-    };
-    apply_audio_chain(with_scaletempo, false);
+    apply_audio_chain_now(with_scaletempo, false);
 
     // Video plays with a hard cut: never start or continue an audio fade
     // while the video surface is up or a video is being preloaded (the idle
@@ -2809,7 +2992,7 @@ void maybe_start_crossfade()
             const bool want_scaletempo =
                 beat_match && std::fabs(plan.target_speed_ratio - 1.0) > 1e-4 &&
                 !g_state.settings.playback_pitch_follows_speed;
-            const bool af_ok = apply_audio_chain(want_scaletempo, true);
+            const bool af_ok = apply_audio_chain_now(want_scaletempo, true);
             const bool play_ok = g_fade_player->play_at(src, plan.in_start_sec);
             {
                 char sbuf[256];
@@ -2970,7 +3153,7 @@ void maybe_start_crossfade()
     g_state.automix_next_title.clear();
     g_fade_deck_track_id = consumed.id;
     ensure_track_loudness_async(consumed.id, src);
-    const bool af_ok = apply_audio_chain(false, true);
+    const bool af_ok = apply_audio_chain_now(false, true);
     const bool play_ok = g_fade_player->play(src);
     {
         char tbuf[256];

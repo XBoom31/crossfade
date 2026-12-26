@@ -212,6 +212,9 @@ void load_lyrics_worker(std::string track_id, int expect_seq, bool force = false
 // loudness normalization is enabled and no measurement exists yet.
 void ensure_track_loudness_async(const std::string &track_id,
                                  const std::string &audio_path);
+// Apply/update the mpv filter chains now (also called right before loading a
+// new track so its loudness gain is active from the first sample).
+bool apply_audio_chain_now(bool scaletempo, bool log_chain = false);
 // Warm the lyrics cache for upcoming queue rows without touching the panel.
 void prefetch_lyrics(const std::vector<std::string> &track_ids);
 // Fetch/cache YouTube chapter markers for a track and publish them for the

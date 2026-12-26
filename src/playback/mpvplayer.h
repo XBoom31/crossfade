@@ -103,6 +103,9 @@ public:
     bool set_pitch_correction(bool enabled);
     // Raw audio filter chain (mpv `af` property); "" clears it.
     bool set_af(const std::string &af);
+    // Update the named `@loudness` volume filter live via mpv's af-command,
+    // avoiding a filter-graph rebuild for smooth gain ramps.
+    bool set_loudness_gain_db(double gain_db);
 
     mpv_handle *handle() const { return mpv.get(); }
 

@@ -400,6 +400,16 @@ bool MpvPlayer::set_af(const std::string &af)
     return set_property("af", af); // empty string clears the filter chain
 }
 
+bool MpvPlayer::set_loudness_gain_db(double gain_db)
+{
+    char arg[32];
+    std::snprintf(arg, sizeof(arg), "%.2fdB", gain_db);
+    const char *cmd[] = {"af-command", "loudness", "volume", arg, nullptr};
+    // The ffmpeg volume filter applies the command but can report a nonzero
+    // status; queue asynchronously and treat successful queuing as success.
+    return mpv_command_async(mpv.get(), 0, cmd) >= 0;
+}
+
 void MpvPlayer::stop()
 {
     replacing = false; // a genuine stop: any pending swap marker is void

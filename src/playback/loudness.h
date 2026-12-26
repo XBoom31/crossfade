@@ -41,6 +41,11 @@ Gain compute_gain(const Measurement &measurement, double target_lufs,
                   double true_peak_ceiling_db, double max_boost_db,
                   double max_cut_db);
 
+// Smoothly step a gain ramp towards target_db (exponential, time constant in
+// seconds). Used for mid-track loudness gain changes so the volume never jumps.
+double smooth_gain_step(double current_db, double target_db, double dt_sec,
+                        double time_constant_sec = 0.10);
+
 // Locate ffmpeg (P100_FFMPEG, executable/runtime dirs, then PATH).
 std::string find_ffmpeg();
 bool ffmpeg_available();

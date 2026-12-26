@@ -382,6 +382,21 @@ Gain compute_gain(const Measurement &measurement, double target_lufs,
     return g;
 }
 
+double smooth_gain_step(double current_db, double target_db, double dt_sec,
+                        double time_constant_sec)
+{
+    if (!std::isfinite(current_db) || !std::isfinite(target_db))
+        return target_db;
+    if (!(dt_sec > 0.0))
+        return current_db;
+    dt_sec = std::clamp(dt_sec, 0.0, 0.1);
+    const double tau = std::max(0.001, time_constant_sec);
+    double next = current_db + (target_db - current_db) * (1.0 - std::exp(-dt_sec / tau));
+    if (std::fabs(target_db - next) < 0.05)
+        next = target_db;
+    return next;
+}
+
 bool measure_file(const std::string &audio_path, Measurement &out, std::string *error)
 {
     out = Measurement{};
