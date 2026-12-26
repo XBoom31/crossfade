@@ -26,6 +26,14 @@ All notable changes to crossfade are documented here.
   animations at the monitor refresh rate.** Low-power and steady playback use
   lighter pacing, frame scheduling no longer stacks wait time onto the swap
   interval, and per-frame lyric and immersive-panel work was trimmed.
+- **Browser-cookie sign-in stays signed in.** The sign-in helper keeps the full
+  rotating Google cookie set, rotated `Set-Cookie` values are persisted in a
+  private runtime cookie jar shared by the native, Python and yt-dlp paths, and
+  a background keep-alive rotates the session before it expires. A single
+  auth-looking command error no longer flips the whole app into guest mode.
+- **Discord Rich Presence follows the current track and playback state.**
+  Updates are coalesced, paused playback clears the activity, and seek/track
+  changes refresh the displayed title, artist, album and timestamps.
 
 ## 0.8.3 - 2026-12-26
 

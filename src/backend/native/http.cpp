@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 
+#include "auth_store.h"
 #include "httplib.h"
 
 namespace native
@@ -56,43 +57,17 @@ std::string lower(std::string s)
     return s;
 }
 
-// Merge "name=value; Path=..." into a single Cookie header.
-void merge_cookie(std::string &jar, const std::string &set_cookie)
+bool is_auth_cookie_host(const std::string &host)
 {
-    const std::size_t semi = set_cookie.find(';');
-    const std::string pair = set_cookie.substr(0, semi);
-    const std::size_t eq = pair.find('=');
-    if (eq == std::string::npos || eq == 0)
-        return;
-    const std::string name = pair.substr(0, eq) + "=";
-
-    std::vector<std::string> parts;
-    std::size_t pos = 0;
-    while (pos < jar.size())
-    {
-        const std::size_t end = jar.find("; ", pos);
-        parts.push_back(jar.substr(pos, end == std::string::npos ? std::string::npos
-                                                                 : end - pos));
-        if (end == std::string::npos)
-            break;
-        pos = end + 2;
-    }
-    bool replaced = false;
-    for (std::string &p : parts)
-        if (p.compare(0, name.size(), name) == 0)
-        {
-            p = pair;
-            replaced = true;
-        }
-    if (!replaced)
-        parts.push_back(pair);
-    jar.clear();
-    for (std::size_t i = 0; i < parts.size(); ++i)
-    {
-        if (i)
-            jar += "; ";
-        jar += parts[i];
-    }
+    const std::string h = lower(host);
+    auto matches = [&](const char *domain) {
+        const std::string d(domain);
+        return h == d ||
+               (h.size() > d.size() &&
+                h.compare(h.size() - d.size(), d.size(), d) == 0 &&
+                h[h.size() - d.size() - 1] == '.');
+    };
+    return matches("youtube.com") || matches("google.com");
 }
 
 httplib::Headers to_headers(const std::vector<HttpHeader> &headers,
@@ -106,13 +81,21 @@ httplib::Headers to_headers(const std::vector<HttpHeader> &headers,
     return out;
 }
 
-void collect_cookies(const httplib::Result &res, std::string &cookie_jar)
+void collect_cookies(const httplib::Result &res, std::string &cookie_jar,
+                     bool persist, const std::string &sent_cookie)
 {
     if (!res)
         return;
+    std::vector<std::string> rotated;
     for (const auto &h : res->headers)
-        if (lower(h.first) == "set-cookie")
-            merge_cookie(cookie_jar, h.second);
+    {
+        if (lower(h.first) != "set-cookie")
+            continue;
+        if (cookie_merge_set_cookie(cookie_jar, h.second) && persist)
+            rotated.push_back(h.second);
+    }
+    if (!rotated.empty())
+        auth_remember_set_cookies(rotated, sent_cookie);
 }
 
 // One Client per scheme+host per thread; httplib reuses the socket while the
@@ -195,9 +178,10 @@ HttpResult http_get(const std::string &url, const std::vector<HttpHeader> &heade
         return out;
     }
     const auto start = std::chrono::steady_clock::now();
+    const std::string sent_cookie = cookie_jar;
     auto res = cli->Get(u.path.c_str(), to_headers(headers, cookie_jar));
     out = finish(start, res, "GET");
-    collect_cookies(res, cookie_jar);
+    collect_cookies(res, cookie_jar, is_auth_cookie_host(u.host), sent_cookie);
     return out;
 }
 
@@ -249,9 +233,10 @@ HttpResult http_post_json(const std::string &url, const std::string &body,
     httplib::Headers h = to_headers(headers, cookie_jar);
     h.emplace("Content-Type", "application/json");
     const auto start = std::chrono::steady_clock::now();
+    const std::string sent_cookie = cookie_jar;
     auto res = cli->Post(u.path.c_str(), h, body, "application/json");
     out = finish(start, res, "POST");
-    collect_cookies(res, cookie_jar);
+    collect_cookies(res, cookie_jar, is_auth_cookie_host(u.host), sent_cookie);
     return out;
 }
 } // namespace native

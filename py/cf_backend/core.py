@@ -1163,19 +1163,26 @@ def _browser_cookie_pairs(raw):
 
 
 def _ytdlp_cookie_file():
-    """Export browser.json to a Netscape cookie file for yt-dlp.
+    """Export the current auth session to a Netscape cookie file for yt-dlp.
 
-    The app signs in a WebView and stores cookies in browser.json; yt-dlp's
+    The app signs in a WebView and stores cookies in browser.json; rotations
+    from YouTube are kept in the runtime cookie jar beside it. yt-dlp's
     --cookies-from-browser reads the browser profile instead, which is often a
     different session (or signed out) and now fails YouTube's bot check. This
     file is the session the rest of the app actually uses.
     """
     src = os.path.join(_config_dir(), "browser.json")
     try:
-        with open(src, encoding="utf-8") as f:
-            cookies = json.load(f)
+        from .login import load_runtime_cookies
+        cookies = load_runtime_cookies(src)
     except Exception:
-        return ""
+        cookies = {}
+    if not isinstance(cookies, dict) or not cookies:
+        try:
+            with open(src, encoding="utf-8") as f:
+                cookies = json.load(f)
+        except Exception:
+            return ""
     if not isinstance(cookies, dict) or not cookies:
         return ""
     entries = _browser_cookie_pairs(cookies)

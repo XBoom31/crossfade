@@ -92,6 +92,13 @@ def test_cookie_mapping(failures):
     cookies = {"SAPISID": "s", "__Secure-3PAPISID": "p", "IGNORE": "x"}
     filtered = login.filter_cookies(cookies)
     check("IGNORE" not in filtered, "drops non-auth cookies", failures)
+    check("LOGIN_INFO" not in filtered, "drops absent auth cookies", failures)
+    extra = {"SAPISID": "s", "__Secure-3PAPISID": "p",
+             "LOGIN_INFO": "li", "__Secure-1PSIDRTS": "rts",
+             "__Secure-3PSIDRTS": "rts3", "__Secure-1PSIDCC": "cc",
+             "__Secure-3PSIDCC": "cc3"}
+    kept = login.filter_cookies(extra)
+    check(kept == extra, "keeps LOGIN_INFO, PSIDRTS and PSIDCC cookies", failures)
     check(login.has_secure_cookie(filtered), "detects __Secure-3PAPISID", failures)
     check(not login.has_secure_cookie({"SAPISID": "s"}),
           "SAPISID alone is not enough", failures)
@@ -433,6 +440,64 @@ def test_firefox_sessions(failures):
         writer.close()
 
 
+def test_runtime_cookie_jar(failures):
+    """Rotated Google cookies persist without rewriting browser.json."""
+    root = tempfile.mkdtemp(prefix="crossfade-runtime-")
+    path = os.path.join(root, "browser.json")
+    original = {
+        "cookie": ("SAPISID=s; __Secure-3PAPISID=p; SID=sid; "
+                   "LOGIN_INFO=login; __Secure-1PSIDTS=old; "
+                   "__Secure-1PSIDRTS=rts; __Secure-1PSIDCC=cc"),
+        "authorization": "SAPISIDHASH 1_x",
+        "user-agent": "test-ua",
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(original, f)
+    mtime = os.stat(path).st_mtime_ns
+    auth_path = login.prepare_runtime_auth(path)
+    check(auth_path == os.path.join(root, ".runtime-auth.json"),
+          "prepare_runtime_auth still returns the private runtime file", failures)
+    check(os.stat(path).st_mtime_ns == mtime,
+          "prepare_runtime_auth leaves browser.json untouched", failures)
+    runtime_path = os.path.join(root, login.RUNTIME_COOKIES_FILE)
+    check(os.path.exists(runtime_path), "seeds the runtime cookie jar", failures)
+    seeded = login.load_runtime_cookies(path)
+    for name in ("LOGIN_INFO", "__Secure-1PSIDRTS", "__Secure-1PSIDCC"):
+        check(seeded.get(name) is not None,
+              f"preserves rotating cookie {name}", failures)
+
+    login._sync_response_cookies(path, [
+        "__Secure-1PSIDTS=new; Path=/; Secure; HttpOnly",
+        "__Secure-3PSIDTS=new3; Path=/; Max-Age=3600",
+        "SID=; Max-Age=0; Path=/",
+    ])
+    cookies = login.load_runtime_cookies(path)
+    check(cookies.get("__Secure-1PSIDTS") == "new",
+          "merges rotated PSIDTS", failures)
+    check(cookies.get("__Secure-3PSIDTS") == "new3",
+          "merges rotated 3PSIDTS", failures)
+    check("SID" not in cookies, "removes an expired cookie", failures)
+    check(os.stat(path).st_mtime_ns == mtime,
+          "cookie rotation never touches browser.json", failures)
+
+    auth_path = login.prepare_runtime_auth(path)
+    with open(auth_path, encoding="utf-8") as f:
+        headers = json.load(f)
+    check("__Secure-1PSIDTS=new" in headers.get("cookie", ""),
+          "runtime auth uses the rotated cookie", failures)
+    check("SID=sid" not in headers.get("cookie", ""),
+          "runtime auth does not resurrect a deleted cookie", failures)
+
+    newer = dict(original, cookie="SAPISID=s2; __Secure-3PAPISID=p2; SID=new")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(newer, f)
+    cookies = login.load_runtime_cookies(path)
+    check(cookies.get("SID") == "new",
+          "a new sign-in supersedes the old runtime jar", failures)
+    check("__Secure-1PSIDTS" not in cookies,
+          "old rotations are not merged into a new browser.json", failures)
+
+
 def test_cookie_host_preference(failures):
     """music.youtube.com only accepts the .youtube.com copy of each cookie.
 
@@ -526,6 +591,7 @@ def main():
     test_helper_cli(failures)
     test_system_python_not_shadowed(failures)
     test_firefox_sessions(failures)
+    test_runtime_cookie_jar(failures)
     test_cookie_host_preference(failures)
     test_verify_auth_file(failures)
     if not failures:

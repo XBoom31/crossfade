@@ -1796,12 +1796,13 @@ bool backdrop_current_key(BackdropCacheKey &key, int &iw, int &ih,
     }
     iw = (int)w;
     ih = (int)h;
-    key = make_backdrop_cache_key(
-        iw, ih,
-        (const GLfloat[3]){ui_c().bg.x, ui_c().bg.y, ui_c().bg.z},
-        (const GLfloat[3]){p.tint.x, p.tint.y, p.tint.z},
-        (const GLfloat[3]){p.tint_soft.x, p.tint_soft.y, p.tint_soft.z}, p.wash,
-        p.wash_c, centers, radii, tints, peaks);
+    const GLfloat background[3] = {ui_c().bg.x, ui_c().bg.y, ui_c().bg.z};
+    const GLfloat tint[3] = {p.tint.x, p.tint.y, p.tint.z};
+    const GLfloat tint_soft[3] = {
+        p.tint_soft.x, p.tint_soft.y, p.tint_soft.z};
+    key = make_backdrop_cache_key(iw, ih, background, tint, tint_soft,
+                                  p.wash, p.wash_c, centers, radii, tints,
+                                  peaks);
     return true;
 }
 

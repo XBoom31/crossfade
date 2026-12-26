@@ -12,13 +12,19 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
+from urllib.parse import urlparse
 
 AUTH_COOKIE_NAMES = (
     "SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID",
-    "SID", "HSID", "SSID", "APISID",
-    "__Secure-1PSID", "__Secure-3PSID", "SIDCC",
+    "SID", "HSID", "SSID", "APISID", "LSID",
+    "__Host-1PLSID", "__Host-3PLSID",
+    "__Secure-1PSID", "__Secure-3PSID",
+    "SIDCC", "__Secure-1PSIDCC", "__Secure-3PSIDCC",
     "__Secure-1PSIDTS", "__Secure-3PSIDTS",
+    "__Secure-1PSIDRTS", "__Secure-3PSIDRTS",
+    "LOGIN_INFO",
 )
 
 PSEUDO = re.compile(r"^:[a-z-]+")
@@ -287,6 +293,246 @@ def verify_auth_file(path):
     return True, "Signed in to YouTube Music (verified against the library)."
 
 
+RUNTIME_COOKIES_FILE = ".runtime-cookies.json"
+_RUNTIME_LOCK = threading.Lock()
+_SYNC_LOCK = threading.Lock()
+_SYNC_PATH = ""
+_SYNC_INSTALLED = False
+_SYNC_INNER = None
+
+
+def auth_file_signature(text):
+    """FNV-1a 64-bit signature shared with the native cookie store."""
+    value = 14695981039346656037
+    for byte in text.encode("utf-8"):
+        value ^= byte
+        value = (value * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return f"{value:016x}"
+
+
+def parse_cookie_header(header):
+    cookies = {}
+    for part in (header or "").split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name.strip():
+            cookies[name.strip()] = value.strip()
+    return cookies
+
+
+def _runtime_cookies_path(path):
+    return os.path.join(os.path.dirname(path) or ".", RUNTIME_COOKIES_FILE)
+
+
+def _load_browser_auth(path):
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("auth file is not a JSON object")
+    raw = data.get("cookie")
+    if isinstance(raw, str):
+        cookies = parse_cookie_header(raw)
+    elif isinstance(raw, dict):
+        cookies = {str(k): str(v) for k, v in raw.items()
+                   if isinstance(v, str) and v}
+    else:
+        cookies = {k: v for k, v in data.items()
+                   if isinstance(v, str) and v}
+    return text, data, filter_cookies(cookies)
+
+
+def _read_runtime_cookies(path, signature):
+    try:
+        with open(_runtime_cookies_path(path), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("base") != signature:
+        return None
+    raw = data.get("cookie")
+    if not isinstance(raw, str):
+        return None
+    return parse_cookie_header(raw)
+
+
+def _write_runtime_cookies(path, signature, cookies):
+    dest = _runtime_cookies_path(path)
+    os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+    payload = {"v": 1, "base": signature, "cookie": cookie_header(cookies)}
+    tmp = _write_private_json(dest, payload)
+    _commit(tmp, dest)
+
+
+def load_runtime_cookies(path=None):
+    """Current auth cookies: the rotated runtime jar when it matches browser.json."""
+    path = path or auth_path()
+    try:
+        text, _data, base = _load_browser_auth(path)
+    except (OSError, ValueError):
+        return {}
+    signature = auth_file_signature(text)
+    runtime = _read_runtime_cookies(path, signature)
+    if runtime is not None:
+        return runtime
+    return base
+
+
+def _apply_set_cookie(cookies, set_cookie):
+    first, _semi, attrs = set_cookie.partition(";")
+    name, sep, value = first.strip().partition("=")
+    name = name.strip()
+    value = value.strip()
+    if not sep or not name:
+        return False
+    lowered = attrs.lower()
+    delete = not value or "01 jan 1970" in lowered or "01-jan-1970" in lowered
+    if not delete:
+        match = re.search(r"max-age\s*=\s*(-?\d+)", lowered)
+        if match and int(match.group(1)) <= 0:
+            delete = True
+    if delete:
+        if name in cookies:
+            del cookies[name]
+            return True
+        return False
+    if cookies.get(name) == value:
+        return False
+    cookies[name] = value
+    return True
+
+
+def _sync_response_cookies(path, set_cookies, sent_cookie=""):
+    with _RUNTIME_LOCK:
+        try:
+            text, _data, base = _load_browser_auth(path)
+        except (OSError, ValueError):
+            return
+        if not has_secure_cookie(base):
+            return
+        signature = auth_file_signature(text)
+        runtime = _read_runtime_cookies(path, signature)
+        cookies = dict(runtime) if runtime is not None else dict(base)
+        sent = parse_cookie_header(sent_cookie) if sent_cookie else None
+        changed = False
+        for set_cookie in set_cookies:
+            if sent is not None:
+                first = set_cookie.partition(";")[0]
+                name, sep, _value = first.strip().partition("=")
+                name = name.strip()
+                if not sep or not name:
+                    continue
+                if (name in sent) != (name in cookies):
+                    continue
+                if name in sent and sent[name] != cookies[name]:
+                    continue
+            changed = _apply_set_cookie(cookies, set_cookie) or changed
+        if not changed:
+            return
+        try:
+            _write_runtime_cookies(path, signature, cookies)
+        except Exception:
+            pass
+
+
+def _response_set_cookies(response):
+    out = []
+    raw = getattr(response, "raw", None)
+    headers = getattr(raw, "headers", None)
+    if headers is not None:
+        getlist = getattr(headers, "getlist", None)
+        if callable(getlist):
+            try:
+                out = list(getlist("Set-Cookie") or [])
+            except Exception:
+                out = []
+        if not out:
+            get_all = getattr(headers, "get_all", None)
+            if callable(get_all):
+                try:
+                    out = list(get_all("Set-Cookie") or [])
+                except Exception:
+                    out = []
+        if not out:
+            original = getattr(raw, "_original_response", None)
+            msg = getattr(original, "msg", None)
+            get_all = getattr(msg, "get_all", None)
+            if callable(get_all):
+                try:
+                    out = list(get_all("Set-Cookie") or [])
+                except Exception:
+                    out = []
+    if not out:
+        headers = getattr(response, "headers", None) or {}
+        value = headers.get("Set-Cookie") if hasattr(headers, "get") else None
+        if isinstance(value, str) and value:
+            out = [value]
+    return out
+
+
+def _auth_host(url):
+    try:
+        host = (urlparse(str(url)).hostname or "").lower()
+    except Exception:
+        return False
+    return host == "youtube.com" or host.endswith(".youtube.com")
+
+
+def _headers_have_browser_auth(headers):
+    try:
+        keys = {str(k).lower() for k in headers.keys()}
+    except Exception:
+        return False
+    return "cookie" in keys and "authorization" in keys
+
+
+def _install_cookie_sync(path):
+    """Keep ytmusicapi requests on the rotated cookie jar, not a frozen file."""
+    global _SYNC_PATH, _SYNC_INSTALLED, _SYNC_INNER
+    with _SYNC_LOCK:
+        _SYNC_PATH = path
+        if _SYNC_INSTALLED:
+            return
+        try:
+            import requests
+        except Exception:
+            return
+        _SYNC_INNER = requests.Session.request
+
+        def request(self, method, url, *args, **kwargs):
+            sync_path = _SYNC_PATH
+            used_auth = False
+            sent_cookie = ""
+            if sync_path and _auth_host(url):
+                headers = kwargs.get("headers")
+                if headers is not None and _headers_have_browser_auth(headers):
+                    jar = load_runtime_cookies(sync_path)
+                    auth_cookies = filter_cookies(jar)
+                    if auth_cookies and has_secure_cookie(auth_cookies):
+                        updated = {}
+                        for key, value in headers.items():
+                            if str(key).lower() in ("cookie", "authorization"):
+                                continue
+                            updated[key] = value
+                        updated["cookie"] = cookie_header(jar)
+                        updated["authorization"] = sapisid_authorization(auth_cookies)
+                        kwargs["headers"] = updated
+                        sent_cookie = updated["cookie"]
+                        used_auth = True
+            response = _SYNC_INNER(self, method, url, *args, **kwargs)
+            if used_auth:
+                try:
+                    rotated = _response_set_cookies(response)
+                    if rotated:
+                        _sync_response_cookies(sync_path, rotated, sent_cookie)
+                except Exception:
+                    pass
+            return response
+
+        request._crossfade_cookie_sync = True
+        requests.Session.request = request
+        _SYNC_INSTALLED = True
+
+
 def prepare_runtime_auth(path=None):
     """Return an auth file with a fresh SAPISIDHASH, without touching the import.
 
@@ -296,27 +542,29 @@ def prepare_runtime_auth(path=None):
     day later (the native backend recomputes the hash per request, so the two
     disagreed).
 
-    Do not rewrite browser.json itself: the app watches its mtime to detect a
-    real sign-in and restarts the backend when it changes. Rewriting it on
-    every backend start caused an endless restart/refresh loop. The refreshed
-    copy lives beside it in a private runtime file that nothing watches.
+    Google also rotates __Secure-*PSIDTS/SIDCC/RTS cookies. The runtime cookie
+    jar beside browser.json keeps those rotations, and the request hook below
+    feeds them back into ytmusicapi requests. browser.json itself is never
+    rewritten here: the app watches its mtime to detect a real sign-in and
+    would otherwise restart the backend in a loop.
     """
     path = path or auth_path()
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        text, data, base_cookies = _load_browser_auth(path)
     except (OSError, ValueError):
         return path
-    raw_cookies = data.get("cookie") or ""
-    if not raw_cookies:
+    if not has_secure_cookie(base_cookies):
         return path
-    cookies = {}
-    for part in raw_cookies.split(";"):
-        part = part.strip()
-        if not part or "=" not in part:
-            continue
-        name, _, value = part.partition("=")
-        cookies[name.strip()] = value.strip()
+    signature = auth_file_signature(text)
+    runtime = _read_runtime_cookies(path, signature)
+    if runtime is not None:
+        cookies = runtime
+    else:
+        cookies = dict(base_cookies)
+        try:
+            _write_runtime_cookies(path, signature, cookies)
+        except Exception:
+            pass
     if not has_secure_cookie(cookies):
         return path
     headers = build_browser_headers(cookies, ua=data.get("user-agent"))
@@ -328,6 +576,7 @@ def prepare_runtime_auth(path=None):
     try:
         tmp = _write_private_json(dest, headers)
         _commit(tmp, dest)
+        _install_cookie_sync(path)
         return dest
     except Exception:
         return path

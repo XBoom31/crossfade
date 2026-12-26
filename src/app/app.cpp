@@ -40,6 +40,7 @@
 #include "accent.h"
 #include "paths.h"
 #include "ytdlp.h"
+#include "backend/native/auth_store.h"
 #include "mpvplayer.h"
 #include "video_surface.h"
 #include "local_audio.h"
@@ -4089,6 +4090,26 @@ int app_run(int argc, char **argv)
                         g_state.auth_refresh_requested = true;
                         last_auth_mtime = mtime;
                         last_auth_mtime_known = true;
+                    }
+                }
+
+                // Keep the copied browser session alive. Google rotates
+                // PSIDTS/SIDCC/RTS cookies during browser use; the runtime
+                // cookie jar learns the new values from these responses.
+                // Run off the UI thread and keep browser.json itself untouched
+                // so the auth-file watcher does not restart the backend.
+                static auto next_cookie_refresh =
+                    std::chrono::steady_clock::now() + std::chrono::seconds(30);
+                const auto cookie_now = std::chrono::steady_clock::now();
+                if (cookie_now >= next_cookie_refresh)
+                {
+                    next_cookie_refresh = cookie_now + std::chrono::minutes(15);
+                    if (g_state.settings.auth_mode != "oauth")
+                    {
+                        tasks::spawn("cookie-keepalive", []() {
+                            std::string error;
+                            native::auth_refresh_session(&error);
+                        });
                     }
                 }
 

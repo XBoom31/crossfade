@@ -1,4 +1,5 @@
 #include "ytdlp.h"
+#include "backend/native/auth_store.h"
 #include "backend/native/browse.h"
 #include "backend/native/innertube.h"
 #include "backend/native/http.h"
@@ -430,11 +431,10 @@ static void record_backend_error(const std::string &response)
         err.message = response;
     std::lock_guard<std::mutex> lock(g_backend_error_mutex);
     g_backend_error = std::move(err);
-    // An auth failure means the stored cookie is no longer usable. Treat the
-    // rest of this session as guest mode so account-only pages show the
-    // sign-in prompt instead of repeatedly firing failing playlist fetches.
-    if (g_backend_error.kind == BackendErrKind::Auth)
-        g_backend_guest.store(true, std::memory_order_relaxed);
+    // Do not flip the whole app into guest mode from one failed command.
+    // Transient commands can carry auth-looking text (for example a playlist
+    // or format refusal); guest state comes from the backend's ready
+    // handshake / auth file instead, so the session can recover by itself.
 }
 
 // Backend commands must never hang the UI thread forever: a wedged Python
@@ -2741,20 +2741,10 @@ std::atomic<bool> g_downloads_dirty{false};
 
 static std::string cookie_arg()
 {
-    // The app's sign-in cookies (browser.json) are exported to a Netscape file
-    // for yt-dlp; the browser profile is often a different or signed-out
-    // session and now trips YouTube's bot check.
-    const std::string browser_json = p100_config_path("browser.json");
-    std::string header;
-    {
-        std::ifstream in(browser_json, std::ios::binary);
-        if (in)
-        {
-            std::ostringstream ss;
-            ss << in.rdbuf();
-            header = json_get_string(ss.str(), "cookie");
-        }
-    }
+    // The app's sign-in cookies (browser.json plus rotated runtime cookies)
+    // are exported to a Netscape file for yt-dlp; the browser profile is
+    // often a different or signed-out session and trips YouTube's bot check.
+    std::string header = native::auth_cookie_header();
     if (!header.empty())
     {
         const std::string exported = p100_config_path("ytdlp-cookies.txt");

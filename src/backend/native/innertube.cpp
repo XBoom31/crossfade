@@ -1,5 +1,6 @@
 #include "innertube.h"
 
+#include "auth_store.h"
 #include "http.h"
 #include "json_value.h"
 
@@ -56,57 +57,9 @@ struct Session
 std::mutex g_session_mutex;
 Session g_session;
 
-// The app signs in through a WebView and stores the request headers it uses in
-// <config>/browser.json. The `cookie` value is a full Cookie header, so it can
-// be handed to the native resolver unchanged. Without it the anonymous VISIONOS
-// client is refused (LOGIN_REQUIRED) for most licensed music, which is why the
-// native path used to fall back to yt-dlp for everything that was not cached.
-std::string config_dir()
-{
-    if (const char *override_dir = getenv("P100_CONFIG_DIR");
-        override_dir && *override_dir)
-        return override_dir;
-#ifdef P100_WINDOWS
-    if (const char *appdata = getenv("APPDATA"); appdata && *appdata)
-        return (std::filesystem::path(appdata) / "crossfade").string();
-    if (const char *home = getenv("USERPROFILE"); home && *home)
-        return (std::filesystem::path(home) / ".config" / "crossfade").string();
-#else
-    if (const char *xdg = getenv("XDG_CONFIG_HOME"); xdg && *xdg)
-        return (std::filesystem::path(xdg) / "crossfade").string();
-    if (const char *home = getenv("HOME"); home && *home)
-        return (std::filesystem::path(home) / ".config" / "crossfade").string();
-#endif
-    return ".";
-}
-
-std::string file_text(const std::string &path)
-{
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        return "";
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    return ss.str();
-}
-
 std::string account_cookies()
 {
-    const std::string path =
-        (std::filesystem::path(config_dir()) / "browser.json").string();
-    const std::string text = file_text(path);
-    if (text.empty())
-        return "";
-    jsonv::Value root;
-    std::string error;
-    if (!jsonv::Value::parse(text, root, error))
-        return "";
-    std::string cookies = root.str("cookie");
-    // A header value with line breaks would corrupt the Cookie header.
-    cookies.erase(std::remove_if(cookies.begin(), cookies.end(),
-                                 [](char c) { return c == '\r' || c == '\n'; }),
-                  cookies.end());
-    return cookies;
+    return auth_cookie_header();
 }
 
 std::mutex g_trace_mutex;

@@ -1,5 +1,6 @@
 #include "browse.h"
 
+#include "auth_store.h"
 #include "http.h"
 #include "innertube.h"
 #include "json_value.h"
@@ -54,23 +55,6 @@ using util::trim;
 
 constexpr const char *kMusicClientVersion = "1.20241104.01.00";
 constexpr const char *kMusicOrigin = "https://music.youtube.com";
-
-std::string config_dir()
-{
-    if (const char *env = std::getenv("P100_CONFIG_DIR"))
-        if (*env)
-            return env;
-#ifdef _WIN32
-    const char *appdata = std::getenv("APPDATA");
-    return std::string(appdata ? appdata : ".") + "/crossfade";
-#else
-    if (const char *xdg = std::getenv("XDG_CONFIG_HOME"))
-        if (*xdg)
-            return std::string(xdg) + "/crossfade";
-    const char *home = std::getenv("HOME");
-    return std::string(home ? home : ".") + "/.config/crossfade";
-#endif
-}
 
 bool read_file(const std::string &path, std::string &out)
 {
@@ -154,13 +138,15 @@ WebAuth load_auth()
 {
     WebAuth auth;
     std::string text;
-    if (!read_file(config_dir() + "/browser.json", text))
+    if (!read_file(auth_file_path(), text))
         return auth;
     jsonv::Value root;
     std::string parse_error;
     if (!jsonv::Value::parse(text, root, parse_error) || !root.is_object())
         return auth;
-    auth.cookie = root.str("cookie");
+    auth.cookie = auth_cookie_header();
+    if (auth.cookie.empty())
+        auth.cookie = root.str("cookie");
     auth.authorization = root.str("authorization");
     auth.user_agent = root.str("user-agent");
     const std::string authuser = root.str("x-goog-authuser");
