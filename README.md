@@ -30,7 +30,7 @@ A native desktop YouTube Music client written in C++17 — SDL2 + OpenGL + Dear 
 - **Room correction that measures your room.** Sweep with your phone, save a correction per room/device, and apply it in the player's audio chain. The manual EQ, room EQ, bass/treble tone trim and echo effect all run through the same chain. (PC microphone capture is Linux-only; phone measurement works with the built-in sweep page.)
 - **Party mode from phones.** Run a LAN party queue with a QR code: guests search, paste links and add songs; optional approval, limits and fair round-robin queueing. Optional Cloudflare tunnel for remote guests.
 - **Studio.** Keep notes, sections, lyrics, beat analysis and timing ideas in one project next to your music — with undo, save/relink and waveform tools. See [docs/SONGWRITING-MODE.md](docs/SONGWRITING-MODE.md).
-- **Native desktop details.** MPRIS on Linux; SMTC media keys, media flyout, tray icon and toasts on Windows; Discord Rich Presence (when built with an application id); warm start with a system tray icon on Windows and an in-app quit button; low-power mode; dark/light themes and accent colours; configurable shortcuts.
+- **Native desktop details.** MPRIS on Linux; SMTC media keys, media flyout, tray icon and toasts on Windows; Discord Rich Presence with the built-in crossfade app (overridable with `P100_DISCORD_CLIENT_ID`); warm start with a system tray icon on Windows and an in-app quit button; low-power mode; dark/light themes and accent colours; configurable shortcuts.
 
 ## Screenshots
 
@@ -127,7 +127,7 @@ cmake --build build -j"$(nproc)"
 ./build/crossfade
 ```
 
-Optional: `scripts/fetch-onnxruntime.sh` (Linux) or `scripts/fetch-onnxruntime.ps1` (Windows) provisions ONNX Runtime for local Auto-Sync; `scripts/fetch-js-runtime.sh` fetches the pinned Deno runtime. Offline Python wheels can be placed in `wheels/` for `./install.sh`. For a build with built-in Discord Rich Presence, pass `-DCROSSFADE_DISCORD_CLIENT_ID=<application-id>` (users can still override with `P100_DISCORD_CLIENT_ID`).
+Optional: `scripts/fetch-onnxruntime.sh` (Linux) or `scripts/fetch-onnxruntime.ps1` (Windows) provisions ONNX Runtime for local Auto-Sync; `scripts/fetch-js-runtime.sh` fetches the pinned Deno runtime. Offline Python wheels can be placed in `wheels/` for `./install.sh`. For a custom Discord Rich Presence application, pass `-DCROSSFADE_DISCORD_CLIENT_ID=<application-id>` (the built-in crossfade app id is used by default; `P100_DISCORD_CLIENT_ID` still overrides at runtime).
 
 ## Data and privacy
 

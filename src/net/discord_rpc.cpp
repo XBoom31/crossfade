@@ -216,13 +216,14 @@ std::string build_activity_payload(const DiscordPresence &p, long nonce)
         if (p.start_ts > 0 && p.end_ts > p.start_ts)
             payload += ",\"timestamps\":{\"start\":" + std::to_string(p.start_ts) +
                        ",\"end\":" + std::to_string(p.end_ts) + "}";
-        if (!p.image_url.empty())
-        {
-            payload += ",\"assets\":{\"large_image\":\"" + json_escape(p.image_url) + "\"";
-            if (!p.album.empty())
-                payload += ",\"large_text\":\"" + json_escape(p.album) + "\"";
-            payload += "}";
-        }
+        const std::string large_image =
+            !p.image_url.empty() ? p.image_url : std::string("crossfade");
+        payload += ",\"assets\":{\"large_image\":\"" + json_escape(large_image) + "\"";
+        if (!p.album.empty())
+            payload += ",\"large_text\":\"" + json_escape(p.album) + "\"";
+        else if (p.image_url.empty())
+            payload += ",\"large_text\":\"crossfade\"";
+        payload += "}";
         payload += ",\"instance\":true}";
     }
     payload += "},\"nonce\":\"" + std::string(nonce_buf) + "\"}";

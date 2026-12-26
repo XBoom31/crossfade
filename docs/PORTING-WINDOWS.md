@@ -54,9 +54,10 @@ Desktop integration is implemented natively:
   The tooltip follows the current track and updates to "(paused)" when
   paused; the icon re-registers if Explorer restarts.
 
-Discord Rich Presence uses the same presence UI as Linux (only shown as
-configured when a public application id is compiled in or supplied through
-`P100_DISCORD_CLIENT_ID`). Everything else works the same, including warm start
+Discord Rich Presence uses the same presence UI as Linux with the built-in
+crossfade application id compiled in by default; `P100_DISCORD_CLIENT_ID` or
+`-DCROSSFADE_DISCORD_CLIENT_ID=<id>` can still override it. Everything else
+works the same, including warm start
 (`--warm`, `--toggle`, `--quit`) and the installer's opt-in "start hidden at
 sign-in" Run entry. The installer verifies `crossfade-windows.zip` against the
 release `SHA256SUMS` and registers a per-user uninstaller in Apps & Features.

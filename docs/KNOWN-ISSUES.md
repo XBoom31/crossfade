@@ -70,11 +70,6 @@ uncompressed-size sanity checks, not a total-size cap.
   path; the Windows UI hides the device-switch checkbox and explains the
   limitation. Audio output device selection/hotplug is not exposed in-app; mpv
   uses the system default output.
-- **Discord Rich Presence needs an application id.** The code is cross-platform
-  (Unix socket / `\\.\pipe\discord-ipc-N`), but a public Discord application id
-  must be supplied at build time (`-DCROSSFADE_DISCORD_CLIENT_ID`) or via
-  `P100_DISCORD_CLIENT_ID`; without one the Settings entry says "Not
-  configured" instead of presenting a dead toggle.
 - **Lyrics offset is global.** The ±5 s timing offset applies to all tracks;
   there is no per-track lyric offset override.
 - **M3U/XSPF import and drag-and-drop are not implemented.** Local audio files
