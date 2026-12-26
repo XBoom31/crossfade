@@ -1,32 +1,11 @@
 # Known issues
 
 Reviewed findings that are intentionally **not** fixed yet. Each entry records
-what is wrong, why it was deferred, and where to start. The verification fixes
-that did land (2026-11-17, `cda5e89` and the follow-up working tree) are listed
-at the end for context.
+what is wrong, why it was deferred, and where to start.
 
 ---
 
 ## Deferred
-
-### MPRIS transport commands target the outgoing player during a crossfade
-**Ref:** F-0003 — `src/playback/mpris.cpp:258`
-
-`Impl::m_player` is `g_player_raw`, which during a fade points at the outgoing
-main player, while metadata and position reporting already use
-`display_player()` (`src/app/app.cpp:199`), which switches to the incoming
-player once fade progress reaches 0.5. Play/Pause are effectively covered now:
-they update `g_state.playing` and the fade ramp mirrors that onto both players.
-Stop, Seek and SetPosition still act on the outgoing player.
-
-**Why deferred:** Routing them through the display player is a user-visible
-behaviour change (mid-fade seeks would move the incoming track) and needs a
-decision on Stop semantics. The Windows SMTC implementation
-(`src/win32/mpris_windows.cpp`) must stay behaviour-compatible.
-
-**Start:** give `MprisPlayer` a player-provider callback (or expose
-`display_player()`), use it for Stop/Seek/SetPosition and `m_position`
-bookkeeping, and mirror the change in the Windows path.
 
 ### Cover cache is keyed only by scope string
 **Ref:** F-0027 — `src/ui/ui_components.cpp:538`
@@ -58,46 +37,50 @@ download) do not invalidate it, so seed ordering/art can be stale.
 **Start:** add an atomic `library_generation` to `AppState`, bump it at every
 library mutation, and mix it into the signature.
 
-### Generic JSON object scan is not string-aware
-**Ref:** F-0034 — `src/net/ytdlp.cpp:947`
-
-`json_find_object()` uses `rfind('{', key_pos)`, so a `{` inside a preceding
-string value selects the wrong object. It feeds `parse_track_array()`
-(lines ~1081/1104), `parse_youtube_playlists_response()` (~1734) and
-`parse_youtube_playlist_tracks_response()` (~1813). The `"id"` scan is usually
-safe because `id` is the first key; the `"videoId"`/`"playlistId"` scans can
-silently drop items when a title contains `{`.
-
-**Why deferred:** highest blast radius in the batch — this parser feeds search,
-radio, liked persistence, YouTube playlists and library import.
-
-**Start:** use a string/escape-aware backward depth scan (or enumerate array
-elements the way `parse_playlist_item_pairs()` now does), and add brace-in-string
-tests for all four callers.
-
 ### ZIP import extraction bytes are not capped (accepted limitation)
 **Ref:** F-0024 — `py/cf_backend/transfer.py`
 
-`manifest.json` and the entry count are now bounded. Total extracted bytes are
+`manifest.json` and the entry count are bounded. Total extracted bytes are
 intentionally not capped: a legitimate backup that includes the audio cache is
 multi-GB. A crafted archive can still fill the disk.
 
 **If stricter protection is wanted:** add a free-disk preflight and per-entry
 uncompressed-size sanity checks, not a total-size cap.
 
-### A throwing task terminates the process
-**Ref:** adjacent to F-0026 — `src/core/tasks.cpp:89`
+---
 
-`tasks::spawn()`'s thread wrapper calls `fn()` with no catch; any exception
-escaping a task body calls `std::terminate`. The export path's own spawn-call
-failure is now guarded (it reports "Could not start the export worker." and
-clears the busy flag), but a throw *inside* any task still kills the process.
+## Product limitations (honest labels)
 
-**Why deferred:** swallowing exceptions can hide bugs; choose a policy first
-(log + user notification vs. crash on purpose).
-
-**Start:** wrap `fn()` in try/catch, record the failure in the task record and
-the diagnostics bundle.
+- **No sample-accurate gapless playback.** Consecutive same-album tracks and
+  exclusive-output hand-offs load the next file without overlap or trimming,
+  but the hand-off is not sample-accurate. The UI says so.
+- **Dynamic loudness smoothing, not ReplayGain.** The "Dynamic loudness
+  smoothing" toggle uses single-pass EBU R128 `loudnorm` to smooth level within
+  each track. There is no ReplayGain tag parsing, per-track LUFS cache or album
+  gain. The setting's legacy JSON key remains `volume_normalization`.
+- **Auto-Sync models are not bundled or downloaded.** ONNX Runtime may be
+  bundled/linked, but MMS/wav2vec2, vocal-separation and beat models must be
+  placed in the config `models` folder; the app reports what is missing.
+- **Some platform settings are platform-specific.** PC microphone capture for
+  room correction and automatic room switching follow the Linux capture/device
+  path; the Windows UI hides the device-switch checkbox and explains the
+  limitation. Audio output device selection/hotplug is not exposed in-app; mpv
+  uses the system default output.
+- **Discord Rich Presence needs an application id.** The code is cross-platform
+  (Unix socket / `\\.\pipe\discord-ipc-N`), but a public Discord application id
+  must be supplied at build time (`-DCROSSFADE_DISCORD_CLIENT_ID`) or via
+  `P100_DISCORD_CLIENT_ID`; without one the Settings entry says "Not
+  configured" instead of presenting a dead toggle.
+- **Lyrics offset is global.** The ±5 s timing offset applies to all tracks;
+  there is no per-track lyric offset override.
+- **M3U/XSPF import and drag-and-drop are not implemented.** Local audio files
+  can be added from Studio's picker (on Linux/Windows path field as available)
+  and played/searched; playlist import currently covers Spotify links, not
+  arbitrary M3U/XSPF files dropped onto the window.
+- **Code organisation debt.** A few large modules (`ui_lyrics_immersive.cpp`,
+  `ytdlp.cpp`, `ui_settings.cpp`, `browse.cpp`, `app.cpp`) still mix concerns.
+  Splitting them is a refactor with high regression risk and is tracked here
+  rather than mixed into the correctness hardening branch.
 
 ---
 
@@ -117,7 +100,7 @@ the diagnostics bundle.
   on-disk URL cache is explicitly best-effort; a broken/absent file must not
   fail a resolve, and the caller already falls back to fresh extraction.
 - **F-0022** (`_ydl_cls`/`_ydl_tried` import race) — under the GIL the worst
-  case is a thread seeing `_ydl_tried` set while `_ydl_cls` is still `None`,
+  case is a thread seeing `_ytdl_tried` set while `_ydl_cls` is still `None`,
   which falls back to the yt-dlp subprocess for that resolve. No partial
   object or memory-unsafe access; only reachable with
   `P100_WARM_EXTRACTOR=1`.
@@ -134,15 +117,37 @@ session-restore track identity (`F-0002`), crossfade pause promotion (`F-0005`),
 local radio seeds (`F-0029`), backend UTF-8 stdio (`F-0031`), yt-dlp timeout
 (`F-0016`), ZIP backslash traversal (`F-0023`).
 
-Follow-up working tree: podcast/Youtube worker locking (`F-0010`, `F-0011`),
+Earlier follow-up: podcast/Youtube worker locking (`F-0010`, `F-0011`),
 home/search/Studio error-state locks (`F-0012`, `F-0013`, `F-0015`),
 `backend_status` accessors and the deferred `status_text` flag (`F-0014`),
 in-memory stream-cache pruning (`F-0019`), ZIP manifest/entry bounds
 (`F-0024`, partial), Windows oversized-reply cap (`F-0033`) and partial-write
-handling (`F-0035`).
+handling (`F-0035`), endless-radio retry (`F-0006`), manual-fade Cancel cleanup
+(`F-0007`), symlink-free export trees (`F-0025`), fresh context-menu playlist
+field (`F-0028`), tolerant playlist count parsing (`F-0036`), export spawn
+guard (`F-0026`, partial).
 
-Latest pass: endless-radio retry after an empty refill (`F-0006`), manual-fade
-Cancel state cleanup (`F-0007`), symlink-free export trees (`F-0025` —
-symlinks *inside* cache trees are skipped; a symlinked section root is still
-archived), fresh context-menu playlist field (`F-0028`), tolerant playlist
-count parsing (`F-0036`), and the export spawn guard (`F-0026`, partial).
+Audit hardening pass (`fix/audit-hardening`):
+
+- MPRIS/SMTC commands now resolve the audible player through `display_player()`
+  (`F-0003`), including stop/seek/position during a crossfade.
+- `json_find_object()` is quote-aware and stack-based with brace-in-string
+  regressions (`F-0034`), feeding track/playlist parsing.
+- `tasks::spawn()` catches exceptions, logs them, and marks the task failed in
+  diagnostics instead of terminating the process.
+- Zero-volume crossfade fallbacks no longer blast audio; AutoMix detects
+  podcasts by track/source instead of the current tab.
+- Settings writes are atomic with a `.bak` recovery copy; safe mode is one-shot
+  and does not overwrite the user's real preferences.
+- SQLite corruption is preserved (`library.db.corrupt-*` plus WAL) and a fresh
+  library starts with a user-visible notice; transaction failures surface as
+  toasts; rolling daily auto-backup added.
+- Lyrics outage/rate-limit responses are no longer cached as "no lyrics";
+  explicit Retry/Refetch bypasses cache.
+- Windows battery detection, Unicode/UTF-8 manifest + long-path manifest,
+  broad `CreateProcessW` launches, correct argv quoting, owner-only cookie
+  exports (`0600` from creation), config directory `0700` on Unix, and
+  diagnostics path redaction.
+- Dynamic loudness smoothing label corrected; exclusive/gapless claims made
+  honest; Windows room-EQ auto-switch checkbox hidden; installer SHA-256
+  verification, silent update flag, uninstaller and GPL notices packaging.

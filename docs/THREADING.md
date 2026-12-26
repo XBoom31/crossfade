@@ -14,7 +14,7 @@ vectors.
 | `tasks::spawn` workers | short-lived | fetch/search/lyrics/radio/album/artist/cache/download results, `g_downloads_dirty`, `g_state` atomics | Tracked in `src/core/tasks.cpp`; `tasks::shutdown()` waits up to 8 s and joins finished workers. |
 | Backend reader | backend lifetime | backend reply lines, `g_backend_error` | `stop_backend()` closes pipes, sends `quit`, then waits for the process. |
 | Writeback worker | app lifetime | playlist server ids, rate-song calls | Queue + condition variable; `stop_writeback_worker()` sets the quit flag and joins after the backend pipes close. |
-| Discord RPC worker | app lifetime | Discord IPC socket | `g_running` + condition variable; process exit closes the socket. |
+| Discord RPC worker | app lifetime | Discord IPC (Unix socket / Windows named pipe) | `g_running` + condition variable; disable clears presence and parks the worker, process exit closes the IPC handle. |
 | Party HTTP workers | party lifetime | party inbox, art cache map | `party_stop()` stops the server; request handlers use the party mutexes. |
 | GLib/GDBus (MPRIS) | process lifetime | MPRIS properties | Owned by GLib; `MprisPlayer` is reset during shutdown. |
 
@@ -53,8 +53,10 @@ vectors.
 ## Ownership notes
 
 - `g_player` and `g_fade_player` are owning `unique_ptr<MpvPlayer>`.
-- `g_player_raw` / `g_fade_player_raw` are non-owning aliases for MPRIS and
-  the mpv callbacks; they are updated after every role swap.
+- `g_player_raw` / `g_fade_player_raw` are non-owning aliases for the mpv
+  callbacks; they are updated after every role swap. MPRIS/SMTC resolve the
+  current player through a callback (`display_player()`) so seeks/stops target
+  the audible deck during a fade.
 - `g_mpris` is non-owning; the owning `unique_ptr` lives in `app_run()`.
 - `party_server` owns its `httplib::Server` with `unique_ptr`.
 - No owning raw `new`/`delete` remains outside vendored code.
