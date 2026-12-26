@@ -2,12 +2,11 @@
 #include <cstdlib>
 #include <string>
 
-// Minimal Discord Rich Presence client (raw IPC: Unix socket on Linux,
-// named pipe `\\.\pipe\discord-ipc-N` on Windows). The worker connects to a
-// running Discord client, pushes presence updates and keeps the 15-second
-// heartbeat; every call is non-blocking and failures are silent (Discord may
-// simply not be running).
-
+// Music-player Rich Presence: SET_ACTIVITY type 2 (Listening) with progress
+// timestamps while playing, and activity:null on pause. Updates are
+// debounced/coalesced in the worker; a missing or restarting Discord client
+// never blocks the app and reconnects in the background.
+//
 struct DiscordPresence
 {
     bool active = false; // false clears the presence

@@ -273,26 +273,179 @@ MpvPlayer *display_player()
     return g_player.get();
 }
 
+static std::string discord_album_for_track(const std::string &id)
+{
+    if (id.empty())
+        return {};
+    if (g_cf.track.id == id && !g_cf.track.album.empty())
+        return g_cf.track.album;
+    if (g_state.crossfade_from_track.id == id &&
+        !g_state.crossfade_from_track.album.empty())
+        return g_state.crossfade_from_track.album;
+
+    std::string album;
+    auto scan = [&](const std::vector<Track> &tracks) {
+        if (!album.empty())
+            return;
+        for (const Track &t : tracks)
+        {
+            if (t.id == id && !t.album.empty())
+            {
+                album = t.album;
+                return;
+            }
+        }
+    };
+    std::lock_guard<std::mutex> lock(g_data_mutex);
+    for (const Playlist &pl : g_state.playlists)
+        scan(pl.tracks);
+    scan(g_state.liked_tracks);
+    scan(g_state.downloaded_tracks);
+    scan(g_state.local_tracks);
+    scan(g_state.playback_history);
+    scan(g_state.play_queue);
+    scan(g_state.queue_cycle);
+    scan(g_state.nav_history);
+    scan(g_state.album_tracks);
+    scan(g_state.artist_songs);
+    scan(g_state.local_search_results);
+    scan(g_state.podcast_tracks);
+    scan(g_state.download_batch);
+    if (auto p = std::atomic_load(&g_state.recommendations))
+        scan(*p);
+    if (auto p = std::atomic_load(&g_state.search_results))
+        scan(*p);
+    if (auto p = std::atomic_load(&g_state.radio_results))
+        scan(*p);
+    if (auto p = std::atomic_load(&g_state.history_view))
+        scan(*p);
+    if (auto p = std::atomic_load(&g_state.youtube_playlist_tracks))
+        scan(*p);
+    if (auto p = std::atomic_load(&g_state.endless_results))
+        scan(*p);
+    if (auto p = std::atomic_load(&g_state.search_radio_results))
+        scan(*p);
+    if (auto p = std::atomic_load(&g_state.search_prefetch_results))
+        scan(*p);
+    if (auto p = std::atomic_load(&g_state.studio_search_results))
+        scan(*p);
+    return album;
+}
+
 void update_discord_presence()
 {
+    static bool s_initialized = false;
+    static bool s_sent_active = false;
+    static std::string s_sent_track_id, s_sent_title, s_sent_artist, s_sent_album;
+    static std::string s_sent_image;
+    static uint64_t s_sent_seek_gen = 0;
+    static long long s_sent_duration_sec = -1;
+    static const MpvPlayer *s_last_player = nullptr;
+    static uint64_t s_last_seek_gen = 0;
+    static std::string s_album_track_id, s_album_name;
+    static std::chrono::steady_clock::time_point s_album_retry{};
+
+    const bool active = g_state.playing.load(std::memory_order_relaxed) &&
+                        !g_state.current_track_id.empty() &&
+                        !g_state.current_title.empty();
+    MpvPlayer *dp = display_player();
+    const uint64_t seek_gen = dp ? dp->seek_generation() : 0;
+    bool seek_fresh = false;
+    if (dp != s_last_player)
+    {
+        s_last_player = dp;
+        s_last_seek_gen = seek_gen;
+    }
+    else if (seek_gen != s_last_seek_gen)
+    {
+        s_last_seek_gen = seek_gen;
+        seek_fresh = true;
+    }
+
+    if (!active)
+    {
+        // Pause/stop clears the activity so Discord cannot keep counting.
+        if (!s_sent_active)
+        {
+            s_initialized = true;
+            return;
+        }
+        DiscordPresence p;
+        p.active = false;
+        discord_rpc_update(p);
+        s_sent_active = false;
+        s_initialized = true;
+        return;
+    }
+
+    double duration = dp ? dp->cached_duration() : -1.0;
+    double position = dp ? dp->cached_time_pos() : -1.0;
+    const bool have_duration = std::isfinite(duration) && duration > 0.0;
+    if (seek_fresh && dp)
+    {
+        const double target = dp->seek_target();
+        if (std::isfinite(target) && target >= 0.0)
+            position = target;
+    }
+    if (!std::isfinite(position) || position < 0.0)
+        position = 0.0;
+    if (have_duration)
+        position = std::min(position, duration);
+    const long long duration_sec =
+        have_duration ? std::max(1LL, (long long)std::llround(duration)) : -1;
+
+    const auto now_tp = std::chrono::steady_clock::now();
+    if (g_state.current_track_id != s_album_track_id)
+    {
+        s_album_track_id = g_state.current_track_id;
+        s_album_name = discord_album_for_track(s_album_track_id);
+        s_album_retry = now_tp + std::chrono::seconds(2);
+    }
+    else if (s_album_name.empty() && now_tp >= s_album_retry)
+    {
+        s_album_name = discord_album_for_track(s_album_track_id);
+        s_album_retry = now_tp + std::chrono::seconds(2);
+    }
+
+    const bool changed =
+        !s_initialized || !s_sent_active ||
+        s_sent_track_id != g_state.current_track_id ||
+        s_sent_title != g_state.current_title ||
+        s_sent_artist != g_state.current_artist ||
+        s_sent_album != s_album_name ||
+        s_sent_image != g_state.current_thumbnail_url ||
+        s_sent_seek_gen != seek_gen ||
+        s_sent_duration_sec != duration_sec;
+    if (!changed)
+        return;
+
     DiscordPresence p;
-    p.active = g_state.playing && !g_state.current_track_id.empty();
+    p.active = true;
     p.title = g_state.current_title;
     p.artist = g_state.current_artist;
+    p.album = s_album_name;
     p.image_url = g_state.current_thumbnail_url;
-    if (p.active)
+    if (have_duration)
     {
-        MpvPlayer *dp = display_player();
-        const double dur = dp ? dp->cached_duration() : 0.0;
-        const double pos = dp ? std::max(0.0, dp->cached_time_pos()) : 0.0;
-        if (dur > 0.0)
-        {
-            const long long now_ts = (long long)time(nullptr);
-            p.start_ts = now_ts - (long long)pos;
-            p.end_ts = p.start_ts + (long long)dur;
-        }
+        const long long now_ts = (long long)time(nullptr);
+        long long pos_sec = (long long)std::llround(position);
+        if (pos_sec < 0)
+            pos_sec = 0;
+        if (pos_sec > duration_sec)
+            pos_sec = duration_sec;
+        p.start_ts = now_ts - pos_sec;
+        p.end_ts = p.start_ts + duration_sec;
     }
     discord_rpc_update(p);
+    s_initialized = true;
+    s_sent_active = true;
+    s_sent_track_id = g_state.current_track_id;
+    s_sent_title = g_state.current_title;
+    s_sent_artist = g_state.current_artist;
+    s_sent_album = s_album_name;
+    s_sent_image = g_state.current_thumbnail_url;
+    s_sent_seek_gen = seek_gen;
+    s_sent_duration_sec = duration_sec;
 }
 
 // Cancel an in-flight crossfade: restore the main player's volume and
@@ -2810,6 +2963,7 @@ int app_run(int argc, char **argv)
 
         g_player->process_events();
         g_fade_player->process_events();
+        update_discord_presence(); // also catches user seeks / late duration metadata
         video_sync_poll();
         if (g_state.video_active && !g_state.video_loading.load())
             video_active_tick();

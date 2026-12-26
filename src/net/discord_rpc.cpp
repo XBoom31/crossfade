@@ -190,6 +190,7 @@ std::mutex g_mutex;
 std::condition_variable g_cv;
 DiscordPresence g_presence;
 bool g_presence_dirty = false;
+uint64_t g_update_seq = 0;
 std::atomic<bool> g_running{false};
 std::string g_client_id;
 
@@ -210,9 +211,10 @@ std::string build_activity_payload(const DiscordPresence &p, long nonce)
     }
     else
     {
-        payload += "{\"details\":\"" + json_escape(p.title) + "\"";
+        payload += "{\"type\":2,\"status_display_type\":2";
+        payload += ",\"details\":\"" + json_escape(p.title) + "\"";
         if (!p.artist.empty())
-            payload += ",\"state\":\"by " + json_escape(p.artist) + "\"";
+            payload += ",\"state\":\"" + json_escape(p.artist) + "\"";
         if (p.start_ts > 0 && p.end_ts > p.start_ts)
             payload += ",\"timestamps\":{\"start\":" + std::to_string(p.start_ts) +
                        ",\"end\":" + std::to_string(p.end_ts) + "}";
@@ -221,8 +223,6 @@ std::string build_activity_payload(const DiscordPresence &p, long nonce)
         payload += ",\"assets\":{\"large_image\":\"" + json_escape(large_image) + "\"";
         if (!p.album.empty())
             payload += ",\"large_text\":\"" + json_escape(p.album) + "\"";
-        else if (p.image_url.empty())
-            payload += ",\"large_text\":\"crossfade\"";
         payload += "}";
         payload += ",\"instance\":true}";
     }
@@ -261,14 +261,13 @@ void discord_worker()
         {
             // Discord isn't running (or not installed): back off and retry,
             // so it picks up automatically when the user starts it.
-            if (++fail_streak > 6)
-                fail_streak = 6;
-            int backoff_s = (1 << fail_streak); // 2,4,8,16,32,64
+            if (++fail_streak > 4)
+                fail_streak = 4;
+            int backoff_s = (1 << fail_streak); // 2,4,8,16
             std::unique_lock<std::mutex> lock(g_mutex);
             g_cv.wait_for(lock, std::chrono::seconds(backoff_s), [&] {
-                return g_presence_dirty || g_client_id != client_id;
+                return g_client_id != client_id;
             });
-            g_presence_dirty = false;
             continue;
         }
         fail_streak = 0;
@@ -279,14 +278,17 @@ void discord_worker()
             close_ipc(fd);
             std::unique_lock<std::mutex> lock(g_mutex);
             g_cv.wait_for(lock, std::chrono::seconds(2), [&] {
-                return g_presence_dirty || g_client_id != client_id;
+                return g_client_id != client_id;
             });
-            g_presence_dirty = false;
             continue;
         }
 
-        // Connected: send the current presence, then heartbeat re-sends while
-        // idle (Discord clears the presence after ~60 s without a beat).
+        // Connected: send the current presence immediately after connecting
+        // (so a Discord restart restores the track without waiting for the
+        // heartbeat), debounce bursts of updates, then heartbeat every 15 s
+        // while idle (Discord clears the presence after ~60 s without a beat).
+        constexpr auto kDebounce = std::chrono::milliseconds(180);
+        bool first_send = true;
         long long last_beat = 0;
         for (;;)
         {
@@ -294,7 +296,7 @@ void discord_worker()
             bool beat = false;
             {
                 std::unique_lock<std::mutex> lock(g_mutex);
-                if (!g_presence_dirty &&
+                if (!first_send && !g_presence_dirty &&
                     !g_cv.wait_for(lock, std::chrono::seconds(15), [&] {
                         return g_presence_dirty || g_client_id.empty() ||
                                g_client_id != client_id;
@@ -302,8 +304,26 @@ void discord_worker()
                 {
                     beat = true;
                 }
-                g_presence_dirty = false;
+                // Coalesce rapid changes (skipping, seeking): wait until no
+                // newer presence arrives for one debounce interval, then send
+                // whatever the latest state is.
+                if (g_presence_dirty)
+                {
+                    while (g_presence_dirty && !g_client_id.empty() &&
+                           g_client_id == client_id)
+                    {
+                        const uint64_t seq = g_update_seq;
+                        const bool newer = g_cv.wait_for(lock, kDebounce, [&] {
+                            return g_update_seq != seq || g_client_id.empty() ||
+                                   g_client_id != client_id;
+                        });
+                        if (!newer)
+                            break;
+                    }
+                }
                 p = g_presence;
+                g_presence_dirty = false;
+                first_send = false;
             }
             long long now = (long long)time(nullptr);
             if (beat && now - last_beat < 15)
@@ -355,6 +375,7 @@ void discord_rpc_update(const DiscordPresence &presence)
         std::lock_guard<std::mutex> lock(g_mutex);
         g_presence = presence;
         g_presence_dirty = true;
+        ++g_update_seq;
     }
     g_cv.notify_all();
 }
