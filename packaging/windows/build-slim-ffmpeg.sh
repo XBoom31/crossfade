@@ -27,6 +27,8 @@ export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig:/ucrt64/share/pkgconfig"
 
 mkdir -p "$WORK_DIR"
 WORK_DIR="$(cd "$WORK_DIR" && pwd)"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 TAR="$WORK_DIR/ffmpeg-${FFMPEG_VERSION}.tar.xz"
 SRC="$WORK_DIR/ffmpeg-${FFMPEG_VERSION}"
 BUILD="$WORK_DIR/build-shared"
@@ -80,8 +82,6 @@ JOBS="${JOBS:-$(nproc)}"
 echo "[slim-ffmpeg] building with -j${JOBS}"
 make -j"$JOBS"
 
-mkdir -p "$OUT_DIR"
-OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 cp "$BUILD/ffmpeg.exe" "$OUT_DIR/"
 for f in \
     libavcodec/avcodec-63.dll \
