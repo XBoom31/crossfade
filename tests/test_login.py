@@ -451,8 +451,15 @@ def test_runtime_cookie_jar(failures):
         "authorization": "SAPISIDHASH 1_x",
         "user-agent": "test-ua",
     }
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(original, f)
+    raw = json.dumps(original, indent=2, sort_keys=True).replace("\n", "\r\n") + "\r\n"
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(raw)
+    with open(path, encoding="utf-8", newline="") as f:
+        check(f.read() == raw,
+              "browser.json text keeps CRLF for the shared signature", failures)
+    check(login.auth_file_signature(login._load_browser_auth(path)[0])
+          == login.auth_file_signature(raw),
+          "runtime signature matches the raw auth file bytes", failures)
     mtime = os.stat(path).st_mtime_ns
     auth_path = login.prepare_runtime_auth(path)
     check(auth_path == os.path.join(root, ".runtime-auth.json"),

@@ -227,7 +227,7 @@ def _write_private_json(path, value):
                                dir=os.path.dirname(path) or ".")
     try:
         _secure(tmp)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             json.dump(value, f, indent=2, sort_keys=True)
         return tmp
     except Exception:
@@ -324,7 +324,10 @@ def _runtime_cookies_path(path):
 
 
 def _load_browser_auth(path):
-    with open(path, encoding="utf-8") as f:
+    # newline="" keeps CRLF intact on Windows: the native cookie store hashes
+    # the raw bytes of browser.json, so translating newlines here would make
+    # the two sides disagree about the snapshot signature.
+    with open(path, encoding="utf-8", newline="") as f:
         text = f.read()
     data = json.loads(text)
     if not isinstance(data, dict):
