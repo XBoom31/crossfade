@@ -18,7 +18,7 @@ struct ImmersiveGlowItem
 struct ImmersiveGlowBatch
 {
     int count = 0;
-    ImmersiveGlowItem items[8];
+    ImmersiveGlowItem items[16];
 };
 
 namespace immersive_glow

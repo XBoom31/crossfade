@@ -421,7 +421,7 @@ void main()
 void add(ImmersiveGlowBatch &batch, ImVec2 centre, float radius, const ImVec4 &color,
          float peak)
 {
-    if (radius <= 0.5f || peak <= 0.0005f || batch.count >= 8)
+    if (radius <= 0.5f || peak <= 0.0005f || batch.count >= 16)
         return;
     ImmersiveGlowItem &it = batch.items[batch.count++];
     it.centre = centre;

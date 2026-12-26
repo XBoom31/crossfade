@@ -2274,8 +2274,10 @@ int app_run(int argc, char **argv)
             }
         }
 
-        bool lyrics_animating = is_lyrics_animating();
-        bool ui_animating = is_ui_animating();
+        int lyrics_soft_ms = 0;
+        bool lyrics_animating = is_lyrics_animating(&lyrics_soft_ms);
+        int ui_soft_ms = 0;
+        bool ui_animating = is_ui_animating(&ui_soft_ms);
         if (frame_trace)
         {
             const auto t_poll0 = std::chrono::steady_clock::now();
@@ -2291,7 +2293,10 @@ int app_run(int argc, char **argv)
         const bool auto_sync_busy = autosync::is_busy();
         bool animating = lyrics_animating || ui_animating ||
                          notify_animating;
-        if (animating)
+        const bool fast_animating =
+            (ui_animating && ui_soft_ms <= 0) || notify_animating ||
+            (lyrics_animating && lyrics_soft_ms <= 0);
+        if (fast_animating)
             last_activity_time = now; // keep the fast cadence until motion settles
         bool recently_active =
             (now - last_activity_time) < std::chrono::milliseconds(tunable_int("ui.activity_grace_ms"));
@@ -2327,8 +2332,29 @@ int app_run(int argc, char **argv)
             (studio_open ? studio_recent_input : recently_active) ||
             g_cf.pending.load() || g_cf.active.load() || video_frame ||
             g_state.auth_login_running.load())
-            interval_ms = low_power ? (double)tunable_int("ui.frame_lp_active_ms")
-                                    : active_frame_ms(g_state.settings, window);
+        {
+            double active_ms = low_power ? (double)tunable_int("ui.frame_lp_active_ms")
+                                         : active_frame_ms(g_state.settings, window);
+            // Automatic lyric/immersive follow motion and slow ambient drift
+            // are the only things asking for a frame: they can glide at their
+            // soft budget instead of pinning the display rate. Direct input /
+            // other UI motion / the activity grace still win.
+            const bool soft_ui = ui_animating && ui_soft_ms > 0;
+            const bool soft_lyrics = lyrics_animating && lyrics_soft_ms > 0;
+            if (!low_power && !fast_animating && (soft_ui || soft_lyrics) &&
+                !g_state.loading && !recently_active && !studio_open &&
+                !g_cf.pending.load() && !g_cf.active.load() && !video_frame &&
+                !g_state.auth_login_running.load())
+            {
+                int soft_ms = 1 << 30;
+                if (soft_ui)
+                    soft_ms = std::min(soft_ms, ui_soft_ms);
+                if (soft_lyrics)
+                    soft_ms = std::min(soft_ms, lyrics_soft_ms);
+                active_ms = std::max(active_ms, (double)soft_ms);
+            }
+            interval_ms = active_ms;
+        }
         else if (g_state.playing)
             interval_ms = low_power ? (double)tunable_int("ui.frame_lp_playback_ms")
                                     : (double)tunable_int("ui.frame_playback_ms");

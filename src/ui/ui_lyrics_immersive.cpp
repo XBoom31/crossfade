@@ -1,8 +1,10 @@
 #include "ui.h"
+#include "tunables.h"
 #include "ui_audio_reactive.h"
 #include "ui_backdrop.h"
 #include "ui_components.h"
 #include "ui_icons.h"
+#include "ui_immersive_bg.h"
 #include "ui_immersive_glow.h"
 #include "ui_kbd.h"
 #include "ui_layout.h"
@@ -3174,6 +3176,11 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
 
         const bool motion = ui_animations_enabled();
         bool animating = false;
+        // Discrete transitions / line follow motion use the soft transition
+        // cadence; continuous ambient reactiveness uses the slower immersive
+        // budget. Real input still gets the full display cadence via the
+        // main loop's activity grace.
+        bool crisp_motion = false;
 
         // Closing fades the takeover back to the app instead of cutting. The
         // app flips `lyrics_immersive` off on Esc/close; re-opening before the
@@ -3193,7 +3200,10 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
         {
             g_imm.exit = motion ? std::min(1.0f, g_imm.exit + dt / kViewExit) : 1.0f;
             if (motion)
+            {
                 animating = true;
+                crisp_motion = true;
+            }
         }
         const float exit_a = g_imm.exiting ? (1.0f - ease_out(g_imm.exit)) : 1.0f;
 
@@ -3216,7 +3226,10 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
         {
             g_imm.zen_t += (zen_target - g_imm.zen_t) * (1.0f - std::exp(-9.0f * dt));
             if (std::fabs(zen_target - g_imm.zen_t) > 0.002f)
+            {
                 animating = true;
+                crisp_motion = true;
+            }
             else
                 g_imm.zen_t = zen_target;
         }
@@ -3350,6 +3363,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
         {
             g_imm.enter = std::min(1.0f, g_imm.enter + dt / kViewEnter);
             animating = true;
+            crisp_motion = true;
         }
         if (!motion)
             g_imm.enter = 1.0f;
@@ -3397,7 +3411,10 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             }
             switch_p = ease_in_out(clampf((float)(switch_age / switch_total), 0.0f, 1.0f));
             if (switch_age < switch_total + kLyricReveal + kLyricStagger * 8.0)
+            {
                 animating = true;
+                crisp_motion = true;
+            }
         }
         const bool transitioning = switch_age < switch_total &&
                                    !g_imm.prev_display.id.empty();
@@ -3449,6 +3466,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     (center_target - g_imm.center_from) *
                         ease_in_out((float)(age / glide));
                 animating = true;
+                crisp_motion = true;
             }
         }
 
@@ -3470,7 +3488,10 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             const float e = 1.0f - std::exp(-9.0f * dt);
             g_imm.chrome += (chrome_target - g_imm.chrome) * e;
             if (std::fabs(chrome_target - g_imm.chrome) > 0.002f)
+            {
                 animating = true;
+                crisp_motion = true;
+            }
         }
         const float chrome_a = clampf(g_imm.chrome, 0.0f, 1.0f);
         if (chrome_a < 0.03f)
@@ -3488,9 +3509,39 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             return !(v && v[0] == '0' && v[1] == '\0');
         }();
         const bool glow_layer = glow_layer_env && immersive_glow::available();
-        static ImmersiveGlowBatch s_glow_batch_a, s_glow_batch_b;
-        s_glow_batch_a.count = 0;
-        s_glow_batch_b.count = 0;
+        static ImmersiveGlowBatch s_glow_batch;
+        s_glow_batch.count = 0;
+
+        // When the takeover is fully opaque and not cross-fading tracks the
+        // wash grid, blurred cover, scrim and vignette collapse into a single
+        // OpenGL composite pass (same layer order, one full-screen write).
+        static const bool bg_shader_env = []() {
+            const char *v = std::getenv("P100_IMM_BG_SHADER");
+            return !(v && v[0] == '0' && v[1] == '\0');
+        }();
+        const bool use_bg_shader =
+            bg_shader_env && immersive_bg::available() && !transitioning &&
+            view_a >= 0.999f && ui_backdrop_visibility() > 0.001f;
+
+        // 126 gradient quads reuse 15 x 10 corner samples. Evaluate each corner
+        // once (instead of four times per quad) and reuse the whole grid while
+        // the backdrop inputs are unchanged.
+        struct WashGridCache
+        {
+            bool valid = false;
+            BackdropSampleInputs in;
+            int cols = 0, rows = 0;
+            ImVec4 samples[10][15];
+        };
+        static WashGridCache s_grid;
+        static bool s_grid_dirty = true;
+        int bg_cols = 14, bg_rows = 9;
+        float bg_scrim_r = 0.0f, bg_scrim_g = 0.0f, bg_scrim_b = 0.0f;
+        float bg_scrim_a = 0.0f;
+        float bg_vig_a = 0.0f;
+        GLuint bg_cover_tex = 0;
+        float bg_cover_u0 = 0.0f, bg_cover_v0 = 0.0f, bg_cover_u1 = 1.0f,
+              bg_cover_v1 = 1.0f, bg_cover_alpha = 0.0f;
 
         // The real backdrop shader is painted below ImGui, so a transparent
         // takeover would show the app's panels underneath. Sample that same
@@ -3498,18 +3549,9 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
         // quads: smooth like the shader, but covering everything.
         if (ui_backdrop_visibility() > 0.001f)
         {
-            // 126 gradient quads reuse 15 x 10 corner samples. Evaluate each
-            // corner once (instead of four times per quad) and reuse the whole
-            // grid while the backdrop inputs are unchanged.
-            struct WashGridCache
-            {
-                bool valid = false;
-                BackdropSampleInputs in;
-                int cols = 0, rows = 0;
-                ImVec4 samples[15][10];
-            };
-            static WashGridCache s_grid;
             const int cols = 14, rows = 9;
+            bg_cols = cols;
+            bg_rows = rows;
             const BackdropSampleInputs in = ui_backdrop_sample_inputs();
             auto same_inputs = [](const BackdropSampleInputs &a, const BackdropSampleInputs &b) {
                 return a.tint.x == b.tint.x && a.tint.y == b.tint.y &&
@@ -3527,31 +3569,37 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     {
                         const ImVec2 p(wp.x + w * (float)c / (float)cols,
                                        wp.y + h * (float)r / (float)rows);
-                        s_grid.samples[c][r] = ui_backdrop_sample(p);
+                        s_grid.samples[r][c] = ui_backdrop_sample(p);
                     }
                 s_grid.in = in;
                 s_grid.cols = cols;
                 s_grid.rows = rows;
                 s_grid.valid = true;
+                s_grid_dirty = true;
             }
-            auto opaque = [view_a](const ImVec4 &s) {
-                ImVec4 c = s;
-                c.w = view_a; // opaque at rest, fades with the takeover
-                return ui_col(c);
-            };
-            for (int r = 0; r < rows; ++r)
-                for (int c = 0; c < cols; ++c)
-                {
-                    const ImVec2 p0(wp.x + w * (float)c / (float)cols,
-                                    wp.y + h * (float)r / (float)rows);
-                    const ImVec2 p1(wp.x + w * (float)(c + 1) / (float)cols,
-                                    wp.y + h * (float)(r + 1) / (float)rows);
-                    dl->AddRectFilledMultiColor(
-                        p0, p1, opaque(s_grid.samples[c][r]), opaque(s_grid.samples[c + 1][r]),
-                        opaque(s_grid.samples[c + 1][r + 1]), opaque(s_grid.samples[c][r + 1]));
-                }
+            if (!use_bg_shader)
+            {
+                auto opaque = [view_a](const ImVec4 &s) {
+                    ImVec4 c = s;
+                    c.w = view_a; // opaque at rest, fades with the takeover
+                    return ui_col(c);
+                };
+                for (int r = 0; r < rows; ++r)
+                    for (int c = 0; c < cols; ++c)
+                    {
+                        const ImVec2 p0(wp.x + w * (float)c / (float)cols,
+                                        wp.y + h * (float)r / (float)rows);
+                        const ImVec2 p1(wp.x + w * (float)(c + 1) / (float)cols,
+                                        wp.y + h * (float)(r + 1) / (float)rows);
+                        dl->AddRectFilledMultiColor(
+                            p0, p1, opaque(s_grid.samples[r][c]),
+                            opaque(s_grid.samples[r][c + 1]),
+                            opaque(s_grid.samples[r + 1][c + 1]),
+                            opaque(s_grid.samples[r + 1][c]));
+                    }
+            }
         }
-        else
+        else if (!use_bg_shader)
             dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h),
                               ui_with_alpha(ui_col(ui_c().bg), view_a));
 
@@ -3590,12 +3638,19 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                                                  : 0.0f;
                     const float a = (0.34f - 0.14f * day) * (0.85f + 0.35f * energy) *
                                     view_a * (transitioning ? switch_p : 1.0f);
-                    dl->AddImage((ImTextureID)(intptr_t)blur, wp,
-                                 ImVec2(wp.x + w, wp.y + h),
-                                 ImVec2(cx - hw + drift, cy - hh),
-                                 ImVec2(cx + hw + drift, cy + hh),
-                                 IM_COL32(255, 255, 255,
-                                          (int)(clampf(a, 0.0f, 1.0f) * 255.0f)));
+                    bg_cover_tex = blur;
+                    bg_cover_u0 = cx - hw + drift;
+                    bg_cover_v0 = cy - hh;
+                    bg_cover_u1 = cx + hw + drift;
+                    bg_cover_v1 = cy + hh;
+                    bg_cover_alpha = clampf(a, 0.0f, 1.0f);
+                    if (!use_bg_shader)
+                        dl->AddImage((ImTextureID)(intptr_t)blur, wp,
+                                     ImVec2(wp.x + w, wp.y + h),
+                                     ImVec2(cx - hw + drift, cy - hh),
+                                     ImVec2(cx + hw + drift, cy + hh),
+                                     IM_COL32(255, 255, 255,
+                                              (int)(clampf(a, 0.0f, 1.0f) * 255.0f)));
                 }
             }
         }
@@ -3657,10 +3712,14 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                 const float r = (c2.x * a2 + c1.x * k1) * inv;
                 const float g = (c2.y * a2 + c1.y * k1) * inv;
                 const float b = (c2.z * a2 + c1.z * k1) * inv;
-                dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h),
-                                  ImGui::ColorConvertFloat4ToU32(
-                                      ImVec4(clampf(r, 0.0f, 1.0f), clampf(g, 0.0f, 1.0f),
-                                             clampf(b, 0.0f, 1.0f), a_out)));
+                bg_scrim_r = clampf(r, 0.0f, 1.0f);
+                bg_scrim_g = clampf(g, 0.0f, 1.0f);
+                bg_scrim_b = clampf(b, 0.0f, 1.0f);
+                bg_scrim_a = a_out;
+                if (!use_bg_shader)
+                    dl->AddRectFilled(wp, ImVec2(wp.x + w, wp.y + h),
+                                      ImGui::ColorConvertFloat4ToU32(
+                                          ImVec4(bg_scrim_r, bg_scrim_g, bg_scrim_b, a_out)));
             }
         }
 
@@ -3686,7 +3745,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                 const float peak = peaks[i] * (1.0f - 0.35f * day) *
                                    (0.85f + 0.30f * energy) * view_a;
                 if (glow_layer)
-                    immersive_glow::add(s_glow_batch_a, spots[i], std::min(w, h) * radii[i],
+                    immersive_glow::add(s_glow_batch, spots[i], std::min(w, h) * radii[i],
                                         col, peak);
                 else
                     soft_glow(dl, spots[i], std::min(w, h) * radii[i], col, peak);
@@ -3742,31 +3801,63 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             const float peak = base_peak * (0.75f + 0.75f * energy + 0.50f * au.beat) *
                                (0.70f + 0.30f * (1.0f - day));
             if (glow_layer)
-                immersive_glow::add(s_glow_batch_a, gc, r, bloom_col[i], peak * view_a);
+                immersive_glow::add(s_glow_batch, gc, r, bloom_col[i], peak * view_a);
             else
                 soft_glow(dl, gc, r, bloom_col[i], peak * view_a);
         }
-        if (glow_layer)
-            dl->AddCallback(&immersive_glow::draw_callback, &s_glow_batch_a);
 
         // Cinematic edge vignette: gently frames the stage so the sharp artwork
         // and focal lyric line stay grounded against bright or busy covers.
         {
             const float vig_a = (day > 0.5f ? 0.14f : 0.34f) * view_a;
-            const ImU32 edge_c = ui_with_alpha(ui_col(ui_c().bg), vig_a);
-            const ImU32 clear_c = ui_with_alpha(ui_col(ui_c().bg), 0.0f);
-            const float vw = w * 0.16f;
-            const float vh = h * 0.16f;
-            dl->AddRectFilledMultiColor(wp, ImVec2(wp.x + w, wp.y + vh),
-                                        edge_c, edge_c, clear_c, clear_c);
-            dl->AddRectFilledMultiColor(ImVec2(wp.x, wp.y + h - vh),
-                                        ImVec2(wp.x + w, wp.y + h),
-                                        clear_c, clear_c, edge_c, edge_c);
-            dl->AddRectFilledMultiColor(wp, ImVec2(wp.x + vw, wp.y + h),
-                                        edge_c, clear_c, clear_c, edge_c);
-            dl->AddRectFilledMultiColor(ImVec2(wp.x + w - vw, wp.y),
-                                        ImVec2(wp.x + w, wp.y + h),
-                                        clear_c, edge_c, edge_c, clear_c);
+            bg_vig_a = vig_a;
+            if (!use_bg_shader)
+            {
+                const ImU32 edge_c = ui_with_alpha(ui_col(ui_c().bg), vig_a);
+                const ImU32 clear_c = ui_with_alpha(ui_col(ui_c().bg), 0.0f);
+                const float vw = w * 0.16f;
+                const float vh = h * 0.16f;
+                dl->AddRectFilledMultiColor(wp, ImVec2(wp.x + w, wp.y + vh),
+                                            edge_c, edge_c, clear_c, clear_c);
+                dl->AddRectFilledMultiColor(ImVec2(wp.x, wp.y + h - vh),
+                                            ImVec2(wp.x + w, wp.y + h),
+                                            clear_c, clear_c, edge_c, edge_c);
+                dl->AddRectFilledMultiColor(wp, ImVec2(wp.x + vw, wp.y + h),
+                                            edge_c, clear_c, clear_c, edge_c);
+                dl->AddRectFilledMultiColor(ImVec2(wp.x + w - vw, wp.y),
+                                            ImVec2(wp.x + w, wp.y + h),
+                                            clear_c, edge_c, edge_c, clear_c);
+            }
+        }
+
+        if (use_bg_shader)
+        {
+            static ImmersiveBgParams s_bg_params;
+            s_bg_params = ImmersiveBgParams{};
+            s_bg_params.disp_w = io.DisplaySize.x;
+            s_bg_params.disp_h = io.DisplaySize.y;
+            s_bg_params.origin_x = wp.x;
+            s_bg_params.origin_y = wp.y;
+            s_bg_params.view_w = w;
+            s_bg_params.view_h = h;
+            s_bg_params.grid_cols = bg_cols;
+            s_bg_params.grid_rows = bg_rows;
+            s_bg_params.grid = &s_grid.samples[0][0];
+            s_bg_params.grid_upload = s_grid_dirty;
+            s_bg_params.grid_dirty = &s_grid_dirty;
+            s_bg_params.cover_tex = bg_cover_tex;
+            s_bg_params.cover_uv0x = bg_cover_u0;
+            s_bg_params.cover_uv0y = bg_cover_v0;
+            s_bg_params.cover_uv1x = bg_cover_u1;
+            s_bg_params.cover_uv1y = bg_cover_v1;
+            s_bg_params.cover_alpha = bg_cover_alpha;
+            s_bg_params.scrim_color = ImVec4(bg_scrim_r, bg_scrim_g, bg_scrim_b, 1.0f);
+            s_bg_params.scrim_alpha = bg_scrim_a;
+            s_bg_params.vignette_color = ui_c().bg;
+            s_bg_params.vignette_alpha = bg_vig_a;
+            s_bg_params.vignette_w = w * 0.16f;
+            s_bg_params.vignette_h = h * 0.16f;
+            dl->AddCallback(&immersive_bg::draw_callback, &s_bg_params);
         }
 
         if (g_imm.pulse > 0.002f && motion)
@@ -3791,10 +3882,10 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             (0.018f + g_imm.pulse * 0.025f + 0.014f * au.instrument) * view_a;
         if (glow_layer)
         {
-            immersive_glow::add(s_glow_batch_b, focal, glow_r, accent, focal_p0);
-            immersive_glow::add(s_glow_batch_b, focal, glow_r * 0.68f, accent, focal_p1);
-            immersive_glow::add(s_glow_batch_b, focal, glow_r * 0.36f, focal_hi, focal_p2);
-            dl->AddCallback(&immersive_glow::draw_callback, &s_glow_batch_b);
+            immersive_glow::add(s_glow_batch, focal, glow_r, accent, focal_p0);
+            immersive_glow::add(s_glow_batch, focal, glow_r * 0.68f, accent, focal_p1);
+            immersive_glow::add(s_glow_batch, focal, glow_r * 0.36f, focal_hi, focal_p2);
+            dl->AddCallback(&immersive_glow::draw_callback, &s_glow_batch);
         }
         else
         {
@@ -3884,7 +3975,10 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             s_cover_hover += (hover_target - s_cover_hover) *
                              (1.0f - std::exp(-12.0f * dt));
             if (std::fabs(hover_target - s_cover_hover) > 0.005f)
+            {
                 animating = true;
+                crisp_motion = true;
+            }
         }
         const float cover_bass = reactive ? au.bass : 0.0f;
         const float cover_beat = reactive ? au.beat : 0.0f;
@@ -4123,6 +4217,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                                         ui_px(3.2f), ui_accent_u32(a * view_a), 14);
                 }
                 animating = true;
+                crisp_motion = true;
             }
         }
         else if (show_message)
@@ -4287,7 +4382,10 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                         if (std::fabs(g_imm.manual_scroll_offset) < 0.005f)
                             g_imm.manual_scroll_offset = 0.0f;
                         else
+                        {
                             animating = true;
+                            crisp_motion = true;
+                        }
                     }
                 }
                 const float scroll_target = clampf(
@@ -4313,7 +4411,9 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     const float v1 = (v0 - omega * c2 * dt) * exp_term;
                     g_imm.scroll = scroll_target + x1;
                     g_imm.scroll_vel = v1;
-                    if (std::fabs(x1) < 0.0015f && std::fabs(v1) < 0.004f)
+                    // Sub-pixel settle: line spacing is ~60 px, so 0.008 lines
+                    // is under half a pixel and imperceptible to snap.
+                    if (std::fabs(x1) < 0.008f && std::fabs(v1) < 0.02f)
                     {
                         g_imm.scroll = scroll_target;
                         g_imm.scroll_vel = 0.0f;
@@ -4321,6 +4421,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     else
                     {
                         animating = true;
+                        crisp_motion = true;
                     }
                 }
 
@@ -4486,7 +4587,10 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                         (trans_space_target - g_imm.trans_space_smooth) *
                         (1.0f - std::exp(-11.0f * dt));
                     if (std::fabs(trans_space_target - g_imm.trans_space_smooth) > 0.25f)
+                    {
                         animating = true;
+                        crisp_motion = true;
+                    }
                     else
                         g_imm.trans_space_smooth = trans_space_target;
                 }
@@ -4871,8 +4975,13 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     else
                     {
                         lf += (lf_target - lf) * (1.0f - std::exp(-11.0f * dt));
-                        if (std::fabs(lf_target - lf) > 0.004f)
+                        // 0.02 focus is < 0.1 px of glyph-scale change: snap
+                        // there instead of chasing an invisible tail.
+                        if (std::fabs(lf_target - lf) > 0.02f)
+                        {
                             animating = true;
+                            crisp_motion = true;
+                        }
                         else
                             lf = lf_target;
                     }
@@ -5181,7 +5290,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                                 alpha = std::max(
                                     alpha, view_a * (0.34f + 0.21f * rise));
                             }
-                            if (state.playing && kf < 1.0f)
+                            if (motion && state.playing && kf < 1.0f)
                                 animating = true;
                         }
                     }
@@ -5864,7 +5973,11 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                         ImVec2(focal.x - tw * 0.5f, tp0.y + (ph - ts) * 0.5f - ui_px(0.5f)),
                         ui_with_alpha(ui_accent_text_u32(), 0.96f * ta),
                         g_imm.copy_toast_text.c_str());
-            animating = true;
+            if (motion && rem < 0.35f)
+            {
+                animating = true;
+                crisp_motion = true;
+            }
         }
 
         // ---- One-time Esc hint ----
@@ -5895,7 +6008,11 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                             ImVec2(hx, y),
                             ui_with_alpha(ui_text_dim_u32(), 0.94f * ha), hint.c_str());
             }
-            animating = true;
+            if (motion && (hint_age < 0.35f || hint_age > 4.6f))
+            {
+                animating = true;
+                crisp_motion = true;
+            }
         }
 
         // ---- Close / exit ----
@@ -5908,15 +6025,13 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
             g_imm.exiting = false;
         }
 
+        if (state.lyrics_loading.load() || state.loading)
+            crisp_motion = crisp_motion || animating;
         if (animating)
-        {
-            ui_anim_request();
-            set_lyrics_animating(true);
-        }
+            set_lyrics_animating(true, crisp_motion ? tunable_int("ui.frame_lyrics_ms")
+                                                    : tunable_int("ui.frame_immersive_ms"));
         else
-        {
             set_lyrics_animating(false);
-        }
 
         // Right-clicking the artwork opens the same track menu as the rows.
         ui_track_context_menu(state, display, false, false, nullptr, nullptr, nullptr);

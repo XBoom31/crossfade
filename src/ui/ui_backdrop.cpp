@@ -1,5 +1,6 @@
 #include "ui_backdrop.h"
 #include "ui.h"
+#include "tunables.h"
 #include "ui_theme.h"
 #include "texture.h"
 #include "power.h"
@@ -575,7 +576,7 @@ void ui_backdrop_update(const AppState &state)
                               (g_backdrop.spin_to - g_backdrop.spin_from) *
                                   smootherstep01(g_backdrop.spin_t);
             if (!power::low_power())
-                ui_anim_request();
+                ui_anim_request_soft(tunable_int("ui.frame_ambient_ms"));
         }
     }
 

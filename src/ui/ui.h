@@ -373,10 +373,13 @@ void ui_add_touch_drag_zone(float x0, float y0, float x1, float y1);
 bool ui_touch_drag_zone_contains(float x, float y);
 
 // Lyrics panel animation signal. The panel sets this while its auto-centre
-// scroll / fade-in is running; the main loop consumes it (like
-// UI motion) to keep rendering at 60 FPS until the motion settles.
-void set_lyrics_animating(bool active);
-bool is_lyrics_animating();
+// scroll / fade-in is running; the main loop consumes it (like UI motion) to
+// keep rendering until the motion settles. soft_ms == 0 requests the
+// display-rate cadence (direct input); a positive value caps automatic
+// follow motion at that frame budget (ui.frame_lyrics_ms for the docked panel,
+// ui.frame_immersive_ms for ambient immersive motion).
+void set_lyrics_animating(bool active, int soft_ms = 0);
+bool is_lyrics_animating(int *soft_ms = nullptr);
 
 // ----------------------------------------------------------------------
 // Motion helpers. Dear ImGui is immediate-mode, so every animation is
@@ -393,6 +396,9 @@ float ui_anim_approach(float current, float target, float speed);
 float ui_anim_clamp01f(float v);
 float ui_anim_ease_out_back(float t);
 void ui_anim_request();
+// Lower-priority motion that still needs frames but not the display cadence
+// (slow ambient backdrop drift). A same-frame full-rate request wins.
+void ui_anim_request_soft(int soft_ms = 50);
 
 // Shared entrance clock used by the page panels: one start stamp drives the
 // hero pop, staggered rows/chips and section fades, and in_view() keeps
@@ -432,7 +438,7 @@ struct UiPageAnim
         return ui_anim_ease_out(ui_anim_clamp01f((bottom - screen_y) / ui_px(span)));
     }
 };
-bool is_ui_animating();
+bool is_ui_animating(int *soft_ms = nullptr);
 // Non-consuming peek for caches that must not freeze a running UI animation.
 bool ui_anim_active();
 // Staggered entrance for custom-drawn library rows (playlists, chips-like

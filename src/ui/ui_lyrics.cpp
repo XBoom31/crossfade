@@ -64,6 +64,9 @@ namespace
 constexpr float kSweepFeatherScale = 1.4f; // feather = clamp(font * this, 26..44px)
 constexpr float kActiveWordLiftPx = 1.9f;    // active word buoyancy (1.5-2.2 px)
 constexpr float kLineSettleSec = 0.32f;      // active -> past line settle (280-350 ms)
+// Scroll follows an exponential ease; below half a pixel the remaining tail
+// is sub-pixel and imperceptible, so snap and stop requesting frames.
+constexpr float kScrollSettlePx = 0.5f;
 // Set by the sweep spring/handoff when it actually moved this step; consumed
 // by the lyrics panel to know whether a frame can be left un-presented.
 bool g_sweep_step_moved = false;
@@ -3394,7 +3397,7 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     std::clamp(g_anim.scroll_pos, 0.0f, max_scroll);
                 float diff = g_anim.scroll_target - g_anim.scroll_pos;
                 const bool animate_scroll = ui_animations_enabled();
-                scroll_anim = animate_scroll && std::fabs(diff) > 0.02f;
+                scroll_anim = animate_scroll && std::fabs(diff) > kScrollSettlePx;
                 if (!animate_scroll)
                 {
                     g_anim.scroll_pos = g_anim.scroll_target;
@@ -3404,7 +3407,7 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                 {
                     float e = 1.0f - std::exp(-tunable("lyrics.ease_rate") * dt);
                     g_anim.scroll_pos += diff * e;
-                    if (std::fabs(g_anim.scroll_target - g_anim.scroll_pos) < 0.02f)
+                    if (std::fabs(g_anim.scroll_target - g_anim.scroll_pos) < kScrollSettlePx)
                         g_anim.scroll_pos = g_anim.scroll_target;
                     ImGui::SetScrollY(g_anim.scroll_pos);
                 }
@@ -3522,8 +3525,9 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
             // motion: once the line morph and scroll have settled, only the
             // seek bar advances, so the slow playback cadence is enough.
             set_lyrics_animating(ui_animations_enabled() &&
-                                 (scroll_anim || alpha < 1.0f || morphing ||
-                                  resync_moving));
+                                     (scroll_anim || alpha < 1.0f || morphing ||
+                                      resync_moving),
+                                 tunable_int("ui.frame_lyrics_ms"));
         }
     }
 

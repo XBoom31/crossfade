@@ -332,6 +332,7 @@ set(SOURCES
     src/ui/ui_lyrics.cpp
     src/ui/ui_lyrics_immersive.cpp
     src/ui/ui_immersive_glow.cpp
+    src/ui/ui_immersive_bg.cpp
     src/ui/ui_song_about.cpp
     src/ui/ui_audio_reactive.cpp
     src/ui/ui_notify.cpp
