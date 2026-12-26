@@ -801,6 +801,7 @@ bool g_backdrop_cache_valid = false;
 BackdropCacheKey g_backdrop_prev_key;
 bool g_backdrop_have_prev_key = false;
 bool g_backdrop_cache_checked = false;
+uint64_t g_backdrop_cache_version = 0;
 uint64_t g_wash_cache_hits = 0;
 uint64_t g_wash_cache_builds = 0;
 uint64_t g_wash_direct_renders = 0;
@@ -867,6 +868,7 @@ void destroy_backdrop_cache()
     g_backdrop_cache_h = 0;
     g_backdrop_cache_valid = false;
     g_backdrop_have_prev_key = false;
+    ++g_backdrop_cache_version;
 }
 
 bool ensure_backdrop_cache(int w, int h)
@@ -1754,29 +1756,32 @@ bool ui_backdrop_covers_screen()
     return display.x > 1.0f && display.y > 1.0f;
 }
 
-void ui_backdrop_render_shader()
+bool backdrop_current_key(BackdropCacheKey &key, int &iw, int &ih,
+                          BackdropParams &p, GLfloat centers[8], GLfloat radii[8],
+                          GLfloat tints[12], GLfloat peaks[4])
 {
     if (!g_backdrop.use_shader || g_backdrop.shader_failed)
-        return;
+        return false;
     if (ui_backdrop_visibility() <= 0.001f)
-        return;
-
-    const BackdropParams p = backdrop_params();
+        return false;
+    p = backdrop_params();
     if (p.intensity <= 0.0005f || p.wash <= 0.0005f)
-        return;
+        return false;
     if (!init_backdrop_shader())
-        return;
-
+        return false;
     const ImVec2 display = ImGui::GetIO().DisplaySize;
     const GLfloat w = (GLfloat)display.x;
     const GLfloat h = (GLfloat)display.y;
     if (w <= 1.0f || h <= 1.0f)
-        return;
-
-    GLfloat centers[8] = {0};
-    GLfloat radii[8] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
-    GLfloat tints[12] = {0};
-    GLfloat peaks[4] = {0};
+        return false;
+    for (int i = 0; i < 8; ++i)
+        centers[i] = 0.0f;
+    for (int i = 0; i < 8; ++i)
+        radii[i] = 1.0f;
+    for (int i = 0; i < 12; ++i)
+        tints[i] = 0.0f;
+    for (int i = 0; i < 4; ++i)
+        peaks[i] = 0.0f;
     const int n = std::min(4, p.spot_count);
     for (int i = 0; i < n; ++i)
     {
@@ -1789,13 +1794,49 @@ void ui_backdrop_render_shader()
         tints[i * 3 + 2] = p.spots[i].tint.z;
         peaks[i] = p.spots[i].peak;
     }
-
-    BackdropCacheKey key = make_backdrop_cache_key(
-        (int)w, (int)h,
+    iw = (int)w;
+    ih = (int)h;
+    key = make_backdrop_cache_key(
+        iw, ih,
         (const GLfloat[3]){ui_c().bg.x, ui_c().bg.y, ui_c().bg.z},
         (const GLfloat[3]){p.tint.x, p.tint.y, p.tint.z},
         (const GLfloat[3]){p.tint_soft.x, p.tint_soft.y, p.tint_soft.z}, p.wash,
         p.wash_c, centers, radii, tints, peaks);
+    return true;
+}
+
+bool ui_backdrop_cached_texture(unsigned int &tex, int &w, int &h, uint64_t &version,
+                                unsigned int *fbo)
+{
+    BackdropCacheKey key;
+    int iw = 0, ih = 0;
+    BackdropParams p;
+    GLfloat centers[8], radii[8], tints[12], peaks[4];
+    if (!backdrop_current_key(key, iw, ih, p, centers, radii, tints, peaks))
+        return false;
+    if (!ensure_backdrop_cache(iw, ih))
+        return false;
+    if (!g_backdrop_cache_valid || !same_cache_key(key, g_backdrop_cache_key))
+        return false;
+    tex = (unsigned int)g_backdrop_cache_tex;
+    if (fbo)
+        *fbo = (unsigned int)g_backdrop_cache_fbo;
+    w = g_backdrop_cache_w;
+    h = g_backdrop_cache_h;
+    version = g_backdrop_cache_version;
+    return true;
+}
+
+void ui_backdrop_render_shader()
+{
+    BackdropCacheKey key;
+    int iw = 0, ih = 0;
+    BackdropParams p;
+    GLfloat centers[8], radii[8], tints[12], peaks[4];
+    if (!backdrop_current_key(key, iw, ih, p, centers, radii, tints, peaks))
+        return;
+    const GLfloat w = (GLfloat)iw;
+    const GLfloat h = (GLfloat)ih;
 
     auto render_shader = [&]() {
         glDisable(GL_BLEND);
@@ -1826,8 +1867,6 @@ void ui_backdrop_render_shader()
 
     GLint target_fbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &target_fbo);
-    const int iw = (int)w;
-    const int ih = (int)h;
     if (ensure_backdrop_cache(iw, ih))
     {
         if (g_backdrop_cache_valid && same_cache_key(key, g_backdrop_cache_key))
@@ -1850,6 +1889,7 @@ void ui_backdrop_render_shader()
             g_backdrop_prev_key = key;
             g_backdrop_have_prev_key = true;
             ++g_wash_cache_builds;
+            ++g_backdrop_cache_version;
             blit_backdrop_cache((GLuint)target_fbo, iw, ih);
             return;
         }

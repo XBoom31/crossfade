@@ -6,6 +6,8 @@
 #include "ui_icons.h"
 #include "ui_kbd.h"
 #include "ui_layout.h"
+#include "ui_region_cache.h"
+#include "ui_shell_cache.h"
 #include "ui_theme.h"
 #include "ytdlp.h"
 #include "library.h"
@@ -710,6 +712,7 @@ struct SidebarCacheSnapshot
     UiMetrics metrics;
     BackdropSampleInputs backdrop;
     uint64_t data_sig = 0;
+    uint64_t version = 0;
 };
 
 SidebarCacheSnapshot g_side_cache;
@@ -737,6 +740,7 @@ void sidebar_cache_capture_cb(const ImDrawList *, const ImDrawCmd *)
     }
     g_side_capture_pending = false;
     g_side_cache.valid = true;
+    ++g_side_cache.version;
 }
 
 bool sidebar_cache_ensure_texture(int w, int h)
@@ -940,10 +944,9 @@ void draw_sidebar(AppState &state)
     {
         // Same pixels as a live redraw: the sidebar is static (pointer away,
         // no popups/focus, no state change), so present the captured region.
-        ImGui::GetBackgroundDrawList()->AddImage(
-            (ImTextureID)(intptr_t)g_side_cache.tex, g_side_cache.draw_min,
-            g_side_cache.draw_max, ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f),
-            IM_COL32_WHITE);
+        ui_shell_add_or_draw(ImGui::GetBackgroundDrawList(), g_side_cache.tex,
+                             g_side_cache.draw_min, g_side_cache.draw_max,
+                             g_side_cache.version);
         return;
     }
 
@@ -2319,6 +2322,160 @@ void draw_content_header(AppState &state)
 {
     const AppLayout l = ui_compute_layout(state, ImGui::GetIO());
     const UiMetrics &m = ui_m();
+    ImGuiIO &cache_io = ImGui::GetIO();
+    const ImVec2 cache_mouse = cache_io.MousePos;
+    const bool cache_mouse_in =
+        cache_mouse.x >= l.header_pos.x &&
+        cache_mouse.x <= l.header_pos.x + l.header_size.x &&
+        cache_mouse.y >= l.header_pos.y &&
+        cache_mouse.y <= l.header_pos.y + l.header_size.y;
+    static UiRegionCache s_header_cache;
+    static uint64_t s_header_cache_sig = 0;
+    static bool s_header_cache_have_sig = false;
+    static int s_header_fb_w = 0, s_header_fb_h = 0;
+    static float s_header_sx = 1.0f, s_header_sy = 1.0f;
+    static ImVec2 s_header_pos, s_header_size;
+    static double s_header_last_mouse_inside = -100.0;
+    static double s_header_stable_since = -100.0;
+    static uint64_t s_header_seen_sig = 0;
+    const double header_now = ImGui::GetTime();
+    if (cache_mouse_in)
+        s_header_last_mouse_inside = header_now;
+    const float s_header_sx_cur =
+        cache_io.DisplayFramebufferScale.x > 0.0f ? cache_io.DisplayFramebufferScale.x
+                                                  : 1.0f;
+    const float s_header_sy_cur =
+        cache_io.DisplayFramebufferScale.y > 0.0f ? cache_io.DisplayFramebufferScale.y
+                                                  : 1.0f;
+    const int s_header_fb_w_cur =
+        (int)(cache_io.DisplaySize.x * s_header_sx_cur);
+    const int s_header_fb_h_cur =
+        (int)(cache_io.DisplaySize.y * s_header_sy_cur);
+    bool header_key_down = false;
+    for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
+        if (ImGui::IsKeyDown((ImGuiKey)k))
+        {
+            header_key_down = true;
+            break;
+        }
+    const bool header_io_busy =
+        header_key_down || cache_io.WantTextInput ||
+        ImGui::IsAnyItemActive() ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
+        cache_io.MouseWheel != 0.0f;
+    const bool header_pointer_away =
+        !cache_mouse_in && header_now - s_header_last_mouse_inside > 0.6;
+    const bool header_kbd_busy =
+        ui_kbd::enabled() || ui_kbd::hint_mode() || ui_kbd::popup_open();
+    const bool header_popup_open =
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+        ui_tooltip_window_active();
+    const bool header_search_busy =
+        state.search_editing || state.focus_search_requested ||
+        state.search_buffer[0] != '\0' || state.search_draft[0] != '\0' ||
+        s_pending_search || s_pending_commit || s_suggest_pending ||
+        state.home_refreshing.load();
+    const bool header_cache_eligible =
+        header_pointer_away && !header_io_busy && !header_kbd_busy &&
+        !header_popup_open && !header_search_busy && !state.lyrics_immersive &&
+        !state.video_active && state.video_page_alpha <= 0.001f;
+
+    uint64_t header_sig = 0x9e3779b97f4a7c15ULL;
+    header_sig = side_sig_mix(header_sig, (uint64_t)(int)state.current_tab);
+    header_sig = side_sig_mix(header_sig, (uint64_t)(int)state.right_panel_tab);
+    header_sig = side_sig_mix(header_sig, ui_can_go_back(state) ? 1u : 0u);
+    header_sig = side_sig_mix(header_sig, ui_can_go_forward(state) ? 1u : 0u);
+    header_sig = side_sig_mix(header_sig, l.lyrics_open ? 1u : 0u);
+    header_sig = side_sig_mix(header_sig, l.lyrics_docked ? 1u : 0u);
+    header_sig = side_sig_float(header_sig, l.lyrics_w);
+    header_sig = side_sig_float(header_sig, l.gap);
+    header_sig = side_sig_float(header_sig, l.header_pos.x);
+    header_sig = side_sig_float(header_sig, l.header_pos.y);
+    header_sig = side_sig_float(header_sig, l.header_size.x);
+    header_sig = side_sig_float(header_sig, l.header_size.y);
+    header_sig = side_sig_mix(header_sig, (uint64_t)s_header_fb_w_cur);
+    header_sig = side_sig_mix(header_sig, (uint64_t)s_header_fb_h_cur);
+    header_sig = side_sig_float(header_sig, s_header_sx_cur);
+    header_sig = side_sig_float(header_sig, s_header_sy_cur);
+    header_sig = side_sig_mix(header_sig, (uint64_t)ui_accent_u32(1.0f));
+    {
+        const UiColors &cols = ui_c();
+        header_sig = side_sig_bytes(header_sig, &cols, sizeof(cols));
+        const UiMetrics &met = ui_m();
+        header_sig = side_sig_bytes(header_sig, &met, sizeof(met));
+        const BackdropSampleInputs bi = ui_backdrop_sample_inputs();
+        auto bq = [](float v) { return std::roundf(v * 1024.0f) / 1024.0f; };
+        header_sig = side_sig_float(header_sig, bq(bi.tint.x));
+        header_sig = side_sig_float(header_sig, bq(bi.tint.y));
+        header_sig = side_sig_float(header_sig, bq(bi.tint.z));
+        header_sig = side_sig_float(header_sig, bq(bi.tint.w));
+        header_sig = side_sig_float(header_sig, bq(bi.visibility));
+        header_sig = side_sig_float(header_sig, bq(bi.strength));
+        header_sig = side_sig_float(header_sig, bq(bi.pulse));
+        header_sig = side_sig_float(header_sig, bq(bi.spin));
+        header_sig = side_sig_mix(header_sig, (uint64_t)(int)bi.theme);
+        header_sig = side_sig_float(header_sig, bi.display_w);
+        header_sig = side_sig_float(header_sig, bi.display_h);
+        header_sig = side_sig_mix(header_sig, bi.accent_fallback ? 1u : 0u);
+        header_sig = side_sig_mix(header_sig, bi.shader ? 1u : 0u);
+    }
+    const Settings &hs = state.settings;
+    header_sig = side_sig_mix(header_sig, (uint64_t)(int)hs.day_mode);
+    header_sig = side_sig_mix(header_sig, (uint64_t)(int)hs.classic_separators);
+    header_sig = side_sig_mix(header_sig, (uint64_t)(int)hs.animations);
+    header_sig = side_sig_mix(header_sig, (uint64_t)(int)hs.glow_separators);
+    header_sig = side_sig_mix(header_sig, (uint64_t)(int)hs.accent_from_cover);
+    header_sig = side_sig_float(header_sig, hs.ui_scale);
+    header_sig = side_sig_float(header_sig, hs.ui_text_scale);
+    header_sig = side_sig_float(header_sig, hs.ui_widget_scale);
+    header_sig = side_sig_float(header_sig, hs.ui_layout_scale);
+    header_sig = side_sig_float(header_sig, hs.glow_separator_strength);
+    header_sig = side_sig_float(header_sig, hs.lyrics_panel_width);
+    header_sig = side_sig_string(header_sig, hs.accent_color);
+    header_sig = side_sig_bytes(header_sig, state.search_buffer,
+                                std::strlen(state.search_buffer));
+    header_sig = side_sig_bytes(header_sig, state.search_draft,
+                                std::strlen(state.search_draft));
+    header_sig = side_sig_mix(header_sig, hs.search_on_enter ? 1u : 0u);
+    header_sig = side_sig_float(header_sig, ui_theme_is_light() ? 1u : 0u);
+    header_sig = side_sig_float(header_sig,
+                                std::roundf(ui_theme_progress() * 1024.0f) / 1024.0f);
+    if (!s_header_cache_have_sig || header_sig != s_header_seen_sig)
+    {
+        s_header_seen_sig = header_sig;
+        s_header_cache_have_sig = true;
+        s_header_stable_since = header_now;
+    }
+    const bool header_cache_stable = header_now - s_header_stable_since >= 0.5;
+    static const bool header_cache_env = []() {
+        const char *v = std::getenv("P100_HEADER_CACHE");
+        return !(v && v[0] == '0' && v[1] == '\0');
+    }();
+    const bool header_cache_allowed =
+        header_cache_env && header_cache_eligible && header_cache_stable;
+    const bool header_cache_matches =
+        s_header_cache.valid && s_header_cache_sig == header_sig &&
+        s_header_fb_w == s_header_fb_w_cur && s_header_fb_h == s_header_fb_h_cur &&
+        s_header_sx == s_header_sx_cur && s_header_sy == s_header_sy_cur &&
+        s_header_pos.x == l.header_pos.x && s_header_pos.y == l.header_pos.y &&
+        s_header_size.x == l.header_size.x && s_header_size.y == l.header_size.y;
+
+    if (header_cache_allowed && header_cache_matches)
+    {
+        state.search_editing = false;
+        s_suggest_entries.clear();
+        s_suggest_field_active = false;
+        s_suggest_enter_consumed = false;
+        dispatch_search(state);
+        dispatch_suggestions(state);
+        ui_shell_add_or_draw(ImGui::GetBackgroundDrawList(), s_header_cache.tex,
+                             s_header_cache.draw_min, s_header_cache.draw_max,
+                             s_header_cache.version);
+        return;
+    }
+
     ScopedNoMinSize no_min_size;
     ImGui::SetNextWindowPos(l.header_pos);
     ImGui::SetNextWindowSize(l.header_size);
@@ -2547,5 +2704,35 @@ void draw_content_header(AppState &state)
 
     dispatch_search(state);
     dispatch_suggestions(state);
+    if (header_cache_allowed)
+    {
+        const int x0 = std::clamp(
+            (int)std::floor(l.header_pos.x * s_header_sx_cur), 0, s_header_fb_w_cur);
+        const int x1 = std::clamp(
+            (int)std::floor((l.header_pos.x + l.header_size.x) * s_header_sx_cur), 0,
+            s_header_fb_w_cur);
+        const int y_top = std::clamp(
+            (int)std::floor(l.header_pos.y * s_header_sy_cur), 0, s_header_fb_h_cur);
+        const int y_bot = std::clamp(
+            (int)std::floor((l.header_pos.y + l.header_size.y) * s_header_sy_cur), 0,
+            s_header_fb_h_cur);
+        if (x1 - x0 >= 8 && y_bot - y_top >= 8)
+        {
+            s_header_cache.queue_capture(
+                x0, y_top, x1, y_bot, s_header_fb_w_cur, s_header_fb_h_cur,
+                s_header_sx_cur, s_header_sy_cur,
+                ImVec2((float)x0 / s_header_sx_cur, (float)y_top / s_header_sy_cur),
+                ImVec2((float)x1 / s_header_sx_cur, (float)y_bot / s_header_sy_cur));
+            s_header_cache_sig = header_sig;
+            s_header_fb_w = s_header_fb_w_cur;
+            s_header_fb_h = s_header_fb_h_cur;
+            s_header_sx = s_header_sx_cur;
+            s_header_sy = s_header_sy_cur;
+            s_header_pos = l.header_pos;
+            s_header_size = l.header_size;
+            ImGui::GetWindowDrawList()->AddCallback(&ui_region_cache_capture_cb,
+                                                    &s_header_cache);
+        }
+    }
     ImGui::End();
 }

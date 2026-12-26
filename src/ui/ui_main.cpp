@@ -7,12 +7,15 @@
 #include "ui_kbd.h"
 #include "ui_layout.h"
 #include "ui_notify.h"
+#include "ui_region_cache.h"
+#include "ui_shell_cache.h"
 #include "ui_theme.h"
 #include "diagnostics.h"
 #include "jokes.h"
 #include "paths.h"
 #include "mpvplayer.h"
 #include "video_surface.h"
+#include "texture.h"
 #include "ytdlp.h"
 
 #include <algorithm>
@@ -1780,9 +1783,253 @@ static void draw_downloads_page(AppState &state)
     ui_draw_scroll_edge_fades(fade_base);
 }
 
+// Home append tracking shared with the static page snapshot path below.
+static int s_home_prev_count = 0;
+static double s_home_append_start = -1.0;
+static int s_home_append_base = 0;
+static bool s_home_append_active = false;
+static bool s_home_ever_appended = false;
+static int s_home_last_frame = -1;
+
+static inline uint64_t home_sig_mix(uint64_t h, uint64_t v)
+{
+    v *= 0x9e3779b97f4a7c15ULL;
+    v ^= v >> 29;
+    v *= 0xbf58476d1ce4e5b9ULL;
+    v ^= v >> 32;
+    h ^= v;
+    h *= 0x94d049bb133111ebULL;
+    return h ^ (h >> 31);
+}
+
+static uint64_t home_sig_bytes(uint64_t h, const void *data, size_t bytes)
+{
+    const unsigned char *p = (const unsigned char *)data;
+    for (size_t i = 0; i < bytes; ++i)
+        h = (h ^ (uint64_t)p[i]) * 1099511628211ULL;
+    return h;
+}
+
+static uint64_t home_sig_float(uint64_t h, float f)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f, sizeof(bits));
+    return home_sig_mix(h, (uint64_t)bits);
+}
+
+static uint64_t home_sig_string(uint64_t h, const std::string &s)
+{
+    h = home_sig_mix(h, (uint64_t)s.size());
+    return home_sig_bytes(h, s.data(), s.size());
+}
+
+static uint64_t home_sig_track(uint64_t h, const Track &t)
+{
+    h = home_sig_string(h, t.id);
+    h = home_sig_string(h, t.title);
+    h = home_sig_string(h, t.artist);
+    h = home_sig_string(h, t.artist_id);
+    h = home_sig_string(h, t.album);
+    h = home_sig_string(h, t.album_id);
+    h = home_sig_mix(h, (uint64_t)t.track_number);
+    h = home_sig_string(h, t.thumbnail_url);
+    h = home_sig_mix(h, (uint64_t)t.duration_sec);
+    h = home_sig_string(h, t.url);
+    h = home_sig_mix(h, (t.is_video ? 1ULL : 0ULL) |
+                            (t.is_podcast ? 2ULL : 0ULL) |
+                            (t.from_party ? 4ULL : 0ULL) |
+                            (t.from_queue_source ? 8ULL : 0ULL));
+    return h;
+}
+
 static void draw_list_page(AppState &state, const AppLayout &layout, float width)
 {
     const UiMetrics &m = ui_m();
+    ImGuiIO &home_io = ImGui::GetIO();
+    static UiRegionCache s_home_list_cache;
+    static uint64_t s_home_cache_sig = 0;
+    static bool s_home_cache_have_sig = false;
+    static int s_home_fb_w = 0, s_home_fb_h = 0;
+    static float s_home_sx = 1.0f, s_home_sy = 1.0f;
+    static ImVec2 s_home_pos, s_home_size;
+    static float s_home_cache_scroll_y = 0.0f;
+    static ImVec2 s_home_last_mouse(-10000.0f, -10000.0f);
+    static double s_home_last_mouse_move = -100.0;
+    static double s_home_stable_since = -100.0;
+    static uint64_t s_home_seen_sig = 0;
+    const double home_now = ImGui::GetTime();
+    if (home_io.MousePos.x != s_home_last_mouse.x ||
+        home_io.MousePos.y != s_home_last_mouse.y)
+    {
+        s_home_last_mouse = home_io.MousePos;
+        s_home_last_mouse_move = home_now;
+        s_home_stable_since = home_now;
+    }
+    const float home_sx_cur =
+        home_io.DisplayFramebufferScale.x > 0.0f ? home_io.DisplayFramebufferScale.x : 1.0f;
+    const float home_sy_cur =
+        home_io.DisplayFramebufferScale.y > 0.0f ? home_io.DisplayFramebufferScale.y : 1.0f;
+    const int home_fb_w_cur = (int)(home_io.DisplaySize.x * home_sx_cur);
+    const int home_fb_h_cur = (int)(home_io.DisplaySize.y * home_sy_cur);
+
+    bool home_key_down = false;
+    for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
+        if (ImGui::IsKeyDown((ImGuiKey)k))
+        {
+            home_key_down = true;
+            break;
+        }
+    const bool home_io_busy =
+        home_key_down || home_io.WantTextInput || ImGui::IsAnyItemActive() ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
+        ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
+        home_io.MouseWheel != 0.0f ||
+        ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+        ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+        ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
+    const bool home_kbd_busy =
+        ui_kbd::enabled() || ui_kbd::hint_mode() || ui_kbd::popup_open();
+    const bool home_popup_open =
+        ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+        ui_tooltip_window_active();
+    TrackListPtr home_tracks = std::atomic_load(&state.recommendations);
+    bool home_failed = false;
+    {
+        std::lock_guard<std::mutex> lock(state.fetch_error_mutex);
+        home_failed = state.home_failed;
+    }
+    const bool home_cache_state =
+        state.current_tab == Tab::Home && state.search_buffer[0] == '\0' &&
+        state.search_draft[0] == '\0' && !state.local_search_active &&
+        !state.search_editing && !state.focus_search_requested &&
+        !state.search_loading && home_tracks && !home_tracks->empty() &&
+        !state.home_refreshing.load() && !state.home_loading_more.load() &&
+        !home_failed && !state.video_active && state.video_page_alpha <= 0.001f &&
+        !state.lyrics_immersive;
+    const bool home_cache_eligible =
+        home_cache_state && home_now - s_home_last_mouse_move > 0.6 &&
+        !home_io_busy && !home_kbd_busy && !home_popup_open &&
+        !ui_scroll_input_pending() && !ui_scroll_top_animating() &&
+        !ui_touch_tap_recent();
+    if (!home_cache_eligible)
+        s_home_stable_since = home_now;
+
+    uint64_t home_sig = 0x243f6a8885a308d3ULL;
+    home_sig = home_sig_mix(home_sig, (uint64_t)(int)state.current_playlist_source.load());
+    home_sig = home_sig_mix(home_sig, (uint64_t)(int)state.current_tab);
+    home_sig = home_sig_mix(home_sig, backend_is_guest() ? 1u : 0u);
+    home_sig = home_sig_float(home_sig, layout.body_pos.x);
+    home_sig = home_sig_float(home_sig, layout.body_pos.y);
+    home_sig = home_sig_float(home_sig, layout.body_size.x);
+    home_sig = home_sig_float(home_sig, layout.body_size.y);
+    home_sig = home_sig_float(home_sig, width);
+    home_sig = home_sig_float(home_sig, layout.sidebar_w);
+    home_sig = home_sig_float(home_sig, layout.gap);
+    home_sig = home_sig_mix(home_sig, (uint64_t)home_fb_w_cur);
+    home_sig = home_sig_mix(home_sig, (uint64_t)home_fb_h_cur);
+    home_sig = home_sig_float(home_sig, home_sx_cur);
+    home_sig = home_sig_float(home_sig, home_sy_cur);
+    home_sig = home_sig_float(home_sig, s_home_cache_scroll_y);
+    home_sig = home_sig_mix(home_sig, ui_page_epoch());
+    home_sig = home_sig_mix(home_sig, (uint64_t)ui_accent_u32(1.0f));
+    home_sig = home_sig_float(home_sig,
+                              std::roundf(ui_theme_progress() * 1024.0f) / 1024.0f);
+    home_sig = home_sig_mix(home_sig, ui_theme_is_light() ? 1u : 0u);
+    home_sig = home_sig_mix(home_sig, ui_animations_enabled() ? 1u : 0u);
+    home_sig = home_sig_mix(home_sig, g_ui_animation_level != 0 ? 1u : 0u);
+    {
+        const UiColors &cols = ui_c();
+        home_sig = home_sig_bytes(home_sig, &cols, sizeof(cols));
+        const UiMetrics &met = ui_m();
+        home_sig = home_sig_bytes(home_sig, &met, sizeof(met));
+        const UiTrackListMetrics lm = ui_track_list_metrics(ui_elem("list_thumb", 44.0f), false);
+        home_sig = home_sig_bytes(home_sig, &lm, sizeof(lm));
+        const BackdropSampleInputs bi = ui_backdrop_sample_inputs();
+        auto bq = [](float v) { return std::roundf(v * 1024.0f) / 1024.0f; };
+        home_sig = home_sig_float(home_sig, bq(bi.tint.x));
+        home_sig = home_sig_float(home_sig, bq(bi.tint.y));
+        home_sig = home_sig_float(home_sig, bq(bi.tint.z));
+        home_sig = home_sig_float(home_sig, bq(bi.tint.w));
+        home_sig = home_sig_float(home_sig, bq(bi.visibility));
+        home_sig = home_sig_float(home_sig, bq(bi.strength));
+        home_sig = home_sig_float(home_sig, bq(bi.pulse));
+        home_sig = home_sig_float(home_sig, bq(bi.spin));
+        home_sig = home_sig_mix(home_sig, (uint64_t)(int)bi.theme);
+        home_sig = home_sig_float(home_sig, bi.display_w);
+        home_sig = home_sig_float(home_sig, bi.display_h);
+        home_sig = home_sig_mix(home_sig, bi.accent_fallback ? 1u : 0u);
+        home_sig = home_sig_mix(home_sig, bi.shader ? 1u : 0u);
+    }
+    const Settings &hs = state.settings;
+    home_sig = home_sig_mix(home_sig, (uint64_t)(int)hs.day_mode);
+    home_sig = home_sig_mix(home_sig, (uint64_t)(int)hs.classic_separators);
+    home_sig = home_sig_mix(home_sig, (uint64_t)(int)hs.animations);
+    home_sig = home_sig_mix(home_sig, (uint64_t)(int)hs.glow_separators);
+    home_sig = home_sig_mix(home_sig, (uint64_t)(int)hs.accent_from_cover);
+    home_sig = home_sig_float(home_sig, hs.edge_fade_height);
+    home_sig = home_sig_float(home_sig, hs.glow_separator_strength);
+    home_sig = home_sig_float(home_sig, hs.ui_scale);
+    home_sig = home_sig_float(home_sig, hs.ui_text_scale);
+    home_sig = home_sig_float(home_sig, hs.ui_widget_scale);
+    home_sig = home_sig_float(home_sig, hs.ui_layout_scale);
+    home_sig = home_sig_string(home_sig, hs.accent_color);
+    home_sig = home_sig_mix(home_sig, state.playing.load() ? 1u : 0u);
+    home_sig = home_sig_string(home_sig, state.current_track_id);
+    home_sig = home_sig_mix(home_sig, (uint64_t)state.search_recent.size());
+    for (const std::string &r : state.search_recent)
+        home_sig = home_sig_string(home_sig, r);
+    home_sig = home_sig_mix(home_sig, (uint64_t)state.liked_tracks.size());
+    for (const Track &t : state.liked_tracks)
+        home_sig = home_sig_string(home_sig, t.id);
+    home_sig = home_sig_mix(home_sig, (uint64_t)state.play_counts.size());
+    for (const auto &kv : state.play_counts)
+        home_sig ^= home_sig_mix(home_sig_string(0x9e3779b9ULL, kv.first),
+                                 (uint64_t)kv.second);
+    if (home_tracks)
+    {
+        home_sig = home_sig_mix(home_sig, (uint64_t)home_tracks->size());
+        for (const Track &t : *home_tracks)
+            home_sig = home_sig_track(home_sig, t);
+    }
+    {
+        const TextureCacheStats ts = texture_cache_stats();
+        home_sig = home_sig_mix(home_sig, (uint64_t)ts.textures);
+        home_sig = home_sig_mix(home_sig, (uint64_t)ts.bytes);
+        home_sig = home_sig_mix(home_sig, (uint64_t)ts.colors);
+        home_sig = home_sig_mix(home_sig, (uint64_t)ts.palettes);
+        home_sig = home_sig_mix(home_sig, (uint64_t)ts.loading);
+        home_sig = home_sig_mix(home_sig, (uint64_t)ts.queued);
+        home_sig = home_sig_mix(home_sig, (uint64_t)ts.failed);
+    }
+    if (!s_home_cache_have_sig || home_sig != s_home_seen_sig)
+    {
+        s_home_seen_sig = home_sig;
+        s_home_cache_have_sig = true;
+        s_home_stable_since = home_now;
+    }
+    const bool home_cache_stable = home_now - s_home_stable_since >= 1.2;
+    static const bool home_cache_env = []() {
+        const char *v = std::getenv("P100_HOME_CACHE");
+        return !(v && v[0] == '0' && v[1] == '\0');
+    }();
+    const bool home_cache_allowed =
+        home_cache_env && home_cache_eligible && home_cache_stable;
+    const bool home_cache_matches =
+        s_home_list_cache.valid && s_home_cache_sig == home_sig &&
+        s_home_fb_w == home_fb_w_cur && s_home_fb_h == home_fb_h_cur &&
+        s_home_sx == home_sx_cur && s_home_sy == home_sy_cur &&
+        s_home_pos.x == layout.body_pos.x && s_home_pos.y == layout.body_pos.y &&
+        s_home_size.x == width && s_home_size.y == layout.body_size.y;
+    if (home_cache_allowed && home_cache_matches)
+    {
+        s_home_last_frame = ImGui::GetFrameCount();
+        ui_shell_add_or_draw(ImGui::GetBackgroundDrawList(), s_home_list_cache.tex,
+                             s_home_list_cache.draw_min, s_home_list_cache.draw_max,
+                             s_home_list_cache.version);
+        return;
+    }
+
     std::string page_key = "list_page_" + std::to_string((int)state.current_tab);
     if (state.local_search_active &&
         (state.current_tab == Tab::Downloads || state.current_tab == Tab::Liked))
@@ -2237,12 +2484,6 @@ static void draw_list_page(AppState &state, const AppLayout &layout, float width
     // Home endless scroll: only the newly appended rows should animate; the
     // existing rows keep their (already finished) reveal so the page does
     // not flash/replay on every append.
-    static int s_home_prev_count = 0;
-    static double s_home_append_start = -1.0;
-    static int s_home_append_base = 0;
-    static bool s_home_append_active = false;
-    static bool s_home_ever_appended = false;
-    static int s_home_last_frame = -1;
     const bool is_home_list = home && state.search_buffer[0] == '\0';
     const bool is_search_list = home && state.search_buffer[0] != '\0';
     const int cur_count = tracks ? (int)tracks->size() : 0;
@@ -2651,7 +2892,42 @@ static void draw_list_page(AppState &state, const AppLayout &layout, float width
         }
     }
     ui_draw_scroll_edge_fades(state.settings.edge_fade_height);
+    s_home_cache_scroll_y = ImGui::GetScrollY();
+    ImDrawList *list_capture_dl = ImGui::GetWindowDrawList();
+    const bool home_capture =
+        home_cache_allowed && state.current_tab == Tab::Home &&
+        state.search_buffer[0] == '\0' && home_tracks && !home_tracks->empty();
+    if (home_capture)
+    {
+        const int x0 = std::clamp(
+            (int)std::floor(layout.body_pos.x * home_sx_cur), 0, home_fb_w_cur);
+        const int x1 = std::clamp(
+            (int)std::floor((layout.body_pos.x + width) * home_sx_cur), 0,
+            home_fb_w_cur);
+        const int y_top = std::clamp(
+            (int)std::floor(layout.body_pos.y * home_sy_cur), 0, home_fb_h_cur);
+        const int y_bot = std::clamp(
+            (int)std::floor((layout.body_pos.y + layout.body_size.y) * home_sy_cur), 0,
+            home_fb_h_cur);
+        if (x1 - x0 >= 8 && y_bot - y_top >= 8)
+        {
+            s_home_list_cache.queue_capture(
+                x0, y_top, x1, y_bot, home_fb_w_cur, home_fb_h_cur,
+                home_sx_cur, home_sy_cur,
+                ImVec2((float)x0 / home_sx_cur, (float)y_top / home_sy_cur),
+                ImVec2((float)x1 / home_sx_cur, (float)y_bot / home_sy_cur));
+            s_home_cache_sig = home_sig;
+            s_home_fb_w = home_fb_w_cur;
+            s_home_fb_h = home_fb_h_cur;
+            s_home_sx = home_sx_cur;
+            s_home_sy = home_sy_cur;
+            s_home_pos = layout.body_pos;
+            s_home_size = ImVec2(width, layout.body_size.y);
+        }
+    }
     ImGui::EndChild();
+    if (home_capture && s_home_list_cache.capture_pending)
+        list_capture_dl->AddCallback(&ui_region_cache_capture_cb, &s_home_list_cache);
     ImGui::PopStyleVar();
     ImGui::PopID();
 }

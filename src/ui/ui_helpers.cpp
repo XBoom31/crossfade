@@ -1075,6 +1075,11 @@ bool ui_touch_drag_zone_contains(float x, float y)
     return false;
 }
 
+bool ui_scroll_input_pending()
+{
+    return std::fabs(g_frame_scroll_pixels) > 0.001f;
+}
+
 bool smooth_scroll_child_ex(float *applied_target)
 {
     if (applied_target)
@@ -1148,6 +1153,20 @@ void smooth_scroll_child()
 // panel that stops drawing -- e.g. the user switched to a non-list tab --
 // can't leave the loop pinned at the fast cadence.
 static bool g_lyrics_animating = false;
+
+bool ui_tooltip_window_active()
+{
+    ImGuiContext &g = *GImGui;
+    for (int i = 0; i < g.Windows.Size; ++i)
+    {
+        ImGuiWindow *w = g.Windows[i];
+        if (w && (w->Flags & ImGuiWindowFlags_Tooltip) &&
+            (w->LastFrameActive == g.FrameCount - 1 ||
+             w->LastFrameActive == g.FrameCount))
+            return true;
+    }
+    return false;
+}
 
 void set_lyrics_animating(bool active)
 {

@@ -351,6 +351,7 @@ void smooth_scroll_child();
 // Same, but reports whether this child consumed this frame's wheel/touch
 // pixels and returns the scroll target it just scheduled.
 bool smooth_scroll_child_ex(float *applied_target = nullptr);
+bool ui_scroll_input_pending();
 // Cancels any in-flight wheel/touch fling (defined in the input layer).
 void reset_wheel_scroll();
 // Jump the current scroll child back to the top immediately. Drops the
@@ -371,6 +372,10 @@ void ui_request_scroll_top();
 void ui_set_touch_drag_zone(bool enabled, float x0, float y0, float x1, float y1);
 void ui_add_touch_drag_zone(float x0, float y0, float x1, float y1);
 bool ui_touch_drag_zone_contains(float x, float y);
+
+// True when an ImGui tooltip window was active last frame. Static interface
+// caches cannot skip widget submission while a tooltip is following the mouse.
+bool ui_tooltip_window_active();
 
 // Lyrics panel animation signal. The panel sets this while its auto-centre
 // scroll / fade-in is running; the main loop consumes it (like

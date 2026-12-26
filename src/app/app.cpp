@@ -46,6 +46,8 @@
 #include "crossfade.h"
 #include "ui.h"
 #include "ui_kbd.h"
+#include "ui_region_cache.h"
+#include "ui_shell_cache.h"
 #include "ui_backdrop.h"
 #include "texture.h"
 #include "mpris.h"
@@ -4113,6 +4115,7 @@ int app_run(int argc, char **argv)
             ImGui_ImplSDL2_NewFrame();
             smooth_scroll_begin_frame(); // capture & zero io.MouseWheel BEFORE NewFrame consumes it
             ui_popup_blur_reset();       // popups re-register while this frame is built
+            ui_shell_begin_frame();
             ImGui::NewFrame();           // now sees io.MouseWheel == 0 â†’ no default scroll
             ui_kbd::frame_begin(g_state);
             if (frame_trace)
@@ -4388,12 +4391,16 @@ int app_run(int argc, char **argv)
             const auto frame_t_gl0 = frame_trace ? std::chrono::steady_clock::now()
                                                  : std::chrono::steady_clock::time_point{};
             glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
-            if (!ui_backdrop_covers_screen())
+            if (!ui_shell_blit())
             {
-                glClearColor(ui_c().bg.x, ui_c().bg.y, ui_c().bg.z, 1.0f);
-                glClear(GL_COLOR_BUFFER_BIT);
+                if (!ui_backdrop_covers_screen())
+                {
+                    glClearColor(ui_c().bg.x, ui_c().bg.y, ui_c().bg.z, 1.0f);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                }
+                ui_backdrop_render_shader();
+                ui_shell_draw_layers_over();
             }
-            ui_backdrop_render_shader();
             const int glass_count = ui_popup_blur_count();
             if (glass_count > 0)
             {
