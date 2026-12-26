@@ -68,6 +68,10 @@ bool cover_uv(const TextureInfo &info, float box_w, float box_h,
 // path on the main thread and cached under that path. Returns id == 0 when the
 // file is missing.
 TextureInfo texture_local_file(const std::string &path);
+// Same, but area-resampled on the CPU to exactly width x height (in physical
+// pixels). Used for brand artwork drawn at integer pixel sizes so it stays
+// sharp instead of being blurred by GPU minification/mipmaps.
+TextureInfo texture_local_file_sized(const std::string &path, int width, int height);
 void process_texture_queue();// True when at least one decoded thumbnail is waiting for a main-thread GPU
 // upload. The main loop uses it to trigger an immediate repaint instead of
 // waiting out the idle frame interval.

@@ -2,7 +2,6 @@
 #include "tunables.h"
 #include "paths.h"
 #include "atomic_file.h"
-#include <SDL2/SDL.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -483,38 +482,20 @@ static void load_texture_async(const std::string &cache_key,
     }
 }
 
-// glGenerateMipmap is OpenGL 3.0 / ARB_framebuffer_object, which the Windows
-// GL/gl.h (1.1) does not declare. Load it through SDL once on the GL thread.
-using GenerateMipmapProc = void (APIENTRY *)(GLenum);
-static GenerateMipmapProc generate_mipmap_proc()
-{
-    static GenerateMipmapProc fn = reinterpret_cast<GenerateMipmapProc>(
-        SDL_GL_GetProcAddress("glGenerateMipmap"));
-    return fn;
-}
-
 // Decode+upload result shared by the sync disk path and the worker queue.
 static TextureInfo store_texture(const std::string &cache_key,
                                  std::vector<unsigned char> &pixels,
-                                 int width, int height, bool mipmaps = false)
+                                 int width, int height)
 {
     GLuint tex_id = 0;
     glGenTextures(1, &tex_id);
     glBindTexture(GL_TEXTURE_2D, tex_id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    mipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
                  GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-    if (mipmaps)
-    {
-        if (GenerateMipmapProc gen = generate_mipmap_proc())
-            gen(GL_TEXTURE_2D);
-        else
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    }
     TextureInfo info;
     info.id = tex_id;
     info.width = width;
@@ -572,9 +553,135 @@ TextureInfo texture_local_file(const std::string &path)
 
     std::vector<unsigned char> buffer(pixels, pixels + (std::size_t)width * height * 4);
     stbi_image_free(pixels);
-    // Bundled brand artwork is displayed much smaller than its source PNG;
-    // mipmaps avoid aliasing and keep the wordmark crisp at sidebar sizes.
-    return store_texture(path, buffer, width, height, true);
+    return store_texture(path, buffer, width, height);
+}
+
+// Alpha-correct box/area resample. Brand SVGs are rasterized at a generous
+// source size; shrinking them on the CPU to the exact on-screen pixel size
+// gives crisp edges instead of the blur from GPU-linear / mipmap filtering.
+static void resize_rgba_area(const unsigned char *src, int sw, int sh,
+                             int dw, int dh, std::vector<unsigned char> &out)
+{
+    std::vector<float> tmp((size_t)dw * (size_t)sh * 4u, 0.0f);
+    for (int sy = 0; sy < sh; ++sy)
+    {
+        const unsigned char *row = src + (size_t)sy * (size_t)sw * 4u;
+        for (int dx = 0; dx < dw; ++dx)
+        {
+            const double x0 = (double)dx * sw / dw;
+            const double x1 = (double)(dx + 1) * sw / dw;
+            const int ix0 = std::max(0, (int)std::floor(x0));
+            const int ix1 = std::min(sw, (int)std::ceil(x1));
+            double acc[4] = {0.0, 0.0, 0.0, 0.0};
+            double wsum = 0.0;
+            for (int ix = ix0; ix < ix1; ++ix)
+            {
+                const double overlap =
+                    std::min<double>(ix + 1.0, x1) - std::max<double>((double)ix, x0);
+                if (overlap <= 0.0)
+                    continue;
+                const unsigned char *p = row + (size_t)ix * 4u;
+                const double a = p[3] / 255.0;
+                acc[0] += p[0] * a * overlap;
+                acc[1] += p[1] * a * overlap;
+                acc[2] += p[2] * a * overlap;
+                acc[3] += p[3] * overlap;
+                wsum += overlap;
+            }
+            float *dst = &tmp[((size_t)sy * (size_t)dw + (size_t)dx) * 4u];
+            if (wsum > 0.0)
+            {
+                dst[0] = (float)(acc[0] / wsum);
+                dst[1] = (float)(acc[1] / wsum);
+                dst[2] = (float)(acc[2] / wsum);
+                dst[3] = (float)(acc[3] / wsum);
+            }
+        }
+    }
+
+    out.assign((size_t)dw * (size_t)dh * 4u, 0);
+    for (int dy = 0; dy < dh; ++dy)
+    {
+        const double y0 = (double)dy * sh / dh;
+        const double y1 = (double)(dy + 1) * sh / dh;
+        const int iy0 = std::max(0, (int)std::floor(y0));
+        const int iy1 = std::min(sh, (int)std::ceil(y1));
+        for (int dx = 0; dx < dw; ++dx)
+        {
+            double acc[4] = {0.0, 0.0, 0.0, 0.0};
+            double wsum = 0.0;
+            for (int iy = iy0; iy < iy1; ++iy)
+            {
+                const double overlap =
+                    std::min<double>(iy + 1.0, y1) - std::max<double>((double)iy, y0);
+                if (overlap <= 0.0)
+                    continue;
+                const float *p =
+                    &tmp[((size_t)iy * (size_t)dw + (size_t)dx) * 4u];
+                acc[0] += p[0] * overlap;
+                acc[1] += p[1] * overlap;
+                acc[2] += p[2] * overlap;
+                acc[3] += p[3] * overlap;
+                wsum += overlap;
+            }
+            unsigned char *dst =
+                &out[((size_t)dy * (size_t)dw + (size_t)dx) * 4u];
+            if (wsum <= 0.0)
+                continue;
+            const double pa = acc[3] / wsum;
+            const int a = std::clamp((int)std::lround(pa), 0, 255);
+            dst[3] = (unsigned char)a;
+            if (a > 0)
+            {
+                const double inv = 1.0 / (pa / 255.0);
+                dst[0] = (unsigned char)std::clamp(
+                    (int)std::lround((acc[0] / wsum) * inv), 0, 255);
+                dst[1] = (unsigned char)std::clamp(
+                    (int)std::lround((acc[1] / wsum) * inv), 0, 255);
+                dst[2] = (unsigned char)std::clamp(
+                    (int)std::lround((acc[2] / wsum) * inv), 0, 255);
+            }
+        }
+    }
+}
+
+TextureInfo texture_local_file_sized(const std::string &path, int width, int height)
+{
+    if (path.empty() || width <= 0 || height <= 0)
+        return TextureInfo();
+    width = std::min(width, 4096);
+    height = std::min(height, 4096);
+    const std::string key = path + "@" + std::to_string(width) + "x" +
+                            std::to_string(height);
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        auto it = texture_cache.find(key);
+        if (it != texture_cache.end())
+        {
+            it->second.last_used = texture_cache_frame;
+            return it->second.info;
+        }
+    }
+    static std::unordered_set<std::string> missing_files;
+    if (missing_files.count(path))
+        return TextureInfo();
+
+    int sw = 0, sh = 0, channels = 0;
+    unsigned char *pixels = stbi_load(path.c_str(), &sw, &sh, &channels, 4);
+    if (!pixels || sw <= 0 || sh <= 0)
+    {
+        if (pixels)
+            stbi_image_free(pixels);
+        missing_files.insert(path);
+        return TextureInfo();
+    }
+    std::vector<unsigned char> resized;
+    if (sw == width && sh == height)
+        resized.assign(pixels, pixels + (size_t)sw * (size_t)sh * 4u);
+    else
+        resize_rgba_area(pixels, sw, sh, width, height, resized);
+    stbi_image_free(pixels);
+    return store_texture(key, resized, width, height);
 }
 
 // -----------------------------------------------------------------------

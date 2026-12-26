@@ -738,18 +738,22 @@ void draw_sidebar(AppState &state)
         ImGui::SetTooltip(l.sidebar_rail ? "Expand sidebar (S / Ctrl+B)"
                                          : "Collapse sidebar (S / Ctrl+B)");
 
-    const float mark = 32.0f * m.layout_scale;
+    const float mark = std::max(1.0f, std::floor(32.0f * m.layout_scale + 0.5f));
     const float expanded_mark_cx =
         logo_pos.x + m.space_1 * 0.5f + mark * 0.5f;
     const float collapsed_mark_cx = wp.x + l.sidebar_rail_w * 0.5f;
     const float mark_cx = mixf(collapsed_mark_cx, expanded_mark_cx, t);
-    const ImVec2 m0(mark_cx - mark * 0.5f, logo_pos.y + (logo_h - mark) * 0.5f);
+    const ImVec2 m0(std::floor(mark_cx - mark * 0.5f + 0.5f),
+                    std::floor(logo_pos.y + (logo_h - mark) * 0.5f + 0.5f));
     const ImVec2 m1(m0.x + mark, m0.y + mark);
     const std::string brand_dir = p100_asset_dir();
-    auto brand_texture = [&](const char *file) {
-        TextureInfo tex = texture_local_file(brand_dir + file);
+    const ImVec2 fb_scale = ImGui::GetIO().DisplayFramebufferScale;
+    const float fb_x = fb_scale.x > 0.0f ? fb_scale.x : 1.0f;
+    const float fb_y = fb_scale.y > 0.0f ? fb_scale.y : 1.0f;
+    auto brand_texture = [&](const char *file, int tex_w, int tex_h) {
+        TextureInfo tex = texture_local_file_sized(brand_dir + file, tex_w, tex_h);
         if (tex.id == 0)
-            tex = texture_local_file(brand_dir + "/fonts" + file);
+            tex = texture_local_file_sized(brand_dir + "/fonts" + file, tex_w, tex_h);
         return tex;
     };
     if (brand_hover)
@@ -759,13 +763,13 @@ void draw_sidebar(AppState &state)
     }
 
     // Expanded sidebar: the horizontal lockup (mark + wordmark) replaces the
-    // old rail mark plus separate "crossfade" text. The PNG is 860x200 (4.3:1),
-    // so keep that aspect and fit it inside the available sidebar width.
+    // old rail mark plus separate "crossfade" text. The source art is 860x200
+    // (4.3:1); snap to whole pixels and resize the texture to that exact
+    // physical size so the wordmark is drawn 1:1 instead of GPU-blurred.
     if (text_alpha > 0.01f)
     {
         const char *file =
             light ? "/crossfade-logo-light-860.png" : "/crossfade-logo-dark-860.png";
-        TextureInfo brand_tex = brand_texture(file);
         const float slide = -6.0f * m.layout_scale * (1.0f - text_alpha);
         const float x0 = logo_pos.x + m.space_1 * 0.5f + slide;
         const float max_w = std::max(0.0f, (wp.x + ws.x - pad) - x0);
@@ -777,8 +781,14 @@ void draw_sidebar(AppState &state)
             w = max_w;
             h = w / aspect;
         }
-        const ImVec2 p0(x0, logo_pos.y + (logo_h - h) * 0.5f);
-        const ImVec2 p1(p0.x + w, p0.y + h);
+        const float draw_w = std::max(1.0f, std::floor(w + 0.5f));
+        const float draw_h = std::max(1.0f, std::floor(h + 0.5f));
+        const ImVec2 p0(std::floor(x0 + 0.5f),
+                        std::floor(logo_pos.y + (logo_h - draw_h) * 0.5f + 0.5f));
+        const ImVec2 p1(p0.x + draw_w, p0.y + draw_h);
+        const int tex_w = std::max(1, (int)std::lround(draw_w * fb_x));
+        const int tex_h = std::max(1, (int)std::lround(draw_h * fb_y));
+        TextureInfo brand_tex = brand_texture(file, tex_w, tex_h);
         if (brand_tex.id != 0)
         {
             dl->PushClipRect(ImVec2(wp.x, wp.y),
@@ -799,7 +809,8 @@ void draw_sidebar(AppState &state)
             const float ty = logo_pos.y + (logo_h - title_line) * 0.5f;
             dl->PushClipRect(ImVec2(wp.x, wp.y),
                              ImVec2(wp.x + ws.x, wp.y + l.header_h), true);
-            dl->AddText(g_ui_fonts.semibold, title_fs, ImVec2(x0, ty),
+            dl->AddText(g_ui_fonts.semibold, title_fs,
+                        ImVec2(std::floor(x0 + 0.5f), ty),
                         ui_with_alpha(ui_text_u32(), text_alpha),
                         brand_title.c_str());
             dl->PopClipRect();
@@ -812,7 +823,9 @@ void draw_sidebar(AppState &state)
     {
         const char *file =
             light ? "/crossfade-mark-light-256.png" : "/crossfade-mark-dark-256.png";
-        TextureInfo mark_tex = brand_texture(file);
+        const int tex_w = std::max(1, (int)std::lround(mark * fb_x));
+        const int tex_h = std::max(1, (int)std::lround(mark * fb_y));
+        TextureInfo mark_tex = brand_texture(file, tex_w, tex_h);
         if (mark_tex.id != 0)
         {
             dl->AddImage((ImTextureID)(intptr_t)mark_tex.id, m0, m1,
