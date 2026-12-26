@@ -248,6 +248,7 @@ inline void write_track(std::ostream &out, const Track &t)
         << "\",\"track_number\":" << t.track_number
         << ",\"thumbnail_url\":\"" << escape(t.thumbnail_url)
         << "\",\"duration_sec\":" << t.duration_sec
+        << ",\"is_podcast\":" << (t.is_podcast ? "true" : "false")
         << ",\"url\":\"" << escape(t.url) << "\"}";
 }
 

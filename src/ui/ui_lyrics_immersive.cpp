@@ -4004,6 +4004,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                 if (ImGui::IsItemClicked() || rkb.activated)
                 {
                     state.lyrics_refresh_requested = true;
+                    state.lyrics_force_refresh_requested = true;
                     animating = true;
                 }
                 cursor_y += rh + gap;
@@ -5702,6 +5703,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                                 "Refetch lyrics from providers", true, UiIcon::Refresh))
                     {
                         state.lyrics_refresh_requested = true;
+                        state.lyrics_force_refresh_requested = true;
                         animating = true;
                     }
                 }

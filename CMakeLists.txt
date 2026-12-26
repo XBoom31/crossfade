@@ -370,7 +370,7 @@ if(P100_WIN)
         win32/media_session.cpp
         win32/mpris_windows.cpp
         win32/notifications.cpp
-        win32/discord_rpc_stub.cpp)
+        src/net/discord_rpc.cpp)
 else()
     list(APPEND SOURCES src/playback/mpris.cpp src/net/discord_rpc.cpp)
 endif()

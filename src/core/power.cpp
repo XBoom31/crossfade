@@ -11,6 +11,8 @@
 
 #ifndef P100_WINDOWS
 #include <system_error>
+#else
+#include <windows.h>
 #endif
 
 namespace power
@@ -43,7 +45,10 @@ bool env_truthy()
 bool read_on_battery()
 {
 #ifdef P100_WINDOWS
-    return false;
+    SYSTEM_POWER_STATUS status{};
+    if (!GetSystemPowerStatus(&status))
+        return false;
+    return status.ACLineStatus == 0;
 #else
     std::error_code ec;
     for (const auto &entry : std::filesystem::directory_iterator("/sys/class/power_supply", ec))

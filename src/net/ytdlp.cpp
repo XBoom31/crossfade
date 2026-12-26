@@ -1534,12 +1534,43 @@ static int json_get_int(const std::string &json, const std::string &key)
 
 static std::string json_find_object(const std::string &json, size_t key_pos)
 {
-    size_t obj_start = json.rfind('{', key_pos);
-    if (obj_start == std::string::npos)
+    if (key_pos > json.size())
         return "";
-    // Use a forward scan since we don't have json_object_end visible here
-    int depth = 0;
+    // Scan forward to key_pos, recording every open object on a stack while
+    // ignoring braces inside quoted strings. The top of the stack is the
+    // object that owns this key; a raw rfind('{') was fooled by "{" in a
+    // preceding title/value.
+    std::vector<size_t> open_objects;
     bool in_str = false, esc = false;
+    for (size_t i = 0; i <= key_pos && i < json.size(); ++i)
+    {
+        const char c = json[i];
+        if (in_str)
+        {
+            if (esc)
+                esc = false;
+            else if (c == '\\')
+                esc = true;
+            else if (c == '"')
+                in_str = false;
+        }
+        else if (c == '"')
+            in_str = true;
+        else if (c == '{')
+            open_objects.push_back(i);
+        else if (c == '}')
+        {
+            if (!open_objects.empty())
+                open_objects.pop_back();
+        }
+    }
+    if (open_objects.empty())
+        return "";
+    const size_t obj_start = open_objects.back();
+    // Find the matching closing brace, still aware of quoted strings.
+    int depth = 0;
+    in_str = false;
+    esc = false;
     for (size_t i = obj_start; i < json.size(); ++i)
     {
         char c = json[i];
@@ -1653,6 +1684,7 @@ static void parse_track_object(const std::string &obj, Track &t)
     t.from_party = json_get_string(obj, "from_party") == "true" ||
                    obj.find("\"from_party\":true") != std::string::npos;
     t.party_round = json_get_int(obj, "party_round");
+    t.is_podcast = obj.find("\"is_podcast\":true") != std::string::npos;
     if (!t.id.empty())
         t.url = "https://www.youtube.com/watch?v=" + t.id;
 }
@@ -2767,10 +2799,22 @@ static std::string cookie_arg()
                 pos = end + 1;
             }
             out.close();
+#ifndef P100_WINDOWS
+            if (chmod(temp.c_str(), 0600) != 0)
+            {
+                std::remove(temp.c_str());
+                return " --cookies-from-browser " + g_ytdl_browser;
+            }
+#endif
             std::error_code ec;
             std::filesystem::rename(temp, exported, ec);
             if (!ec)
+            {
+#ifndef P100_WINDOWS
+                chmod(exported.c_str(), 0600);
+#endif
                 return " --cookies \"" + exported + "\"";
+            }
             std::filesystem::remove(temp, ec);
         }
     }

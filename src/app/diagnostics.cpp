@@ -562,6 +562,39 @@ void set_memory_provider(std::function<std::string()> provider)
     g_memory_provider = std::move(provider);
 }
 
+namespace
+{
+void replace_all_text(std::string &text, const std::string &needle, const std::string &repl)
+{
+    if (needle.empty())
+        return;
+    size_t pos = 0;
+    while ((pos = text.find(needle, pos)) != std::string::npos)
+    {
+        text.replace(pos, needle.size(), repl);
+        pos += repl.size();
+    }
+}
+
+std::string redact_local_paths(std::string text)
+{
+    replace_all_text(text, p100_config_dir(), "<config>");
+    std::vector<std::string> paths;
+    const char *vars[] = {"USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"};
+    for (const char *v : vars)
+    {
+        const char *val = std::getenv(v);
+        if (val && *val)
+            paths.emplace_back(val);
+    }
+    std::sort(paths.begin(), paths.end(),
+              [](const std::string &a, const std::string &b) { return a.size() > b.size(); });
+    for (const std::string &p : paths)
+        replace_all_text(text, p, "<home>");
+    return text;
+}
+} // namespace
+
 std::string bundle()
 {
     std::ostringstream out;
@@ -607,7 +640,7 @@ std::string bundle()
         << "\nRecent app log:\n" << recent_log()
         << "\nBackend log (tail):\n" << tail_file(p100_config_path("backend.log"), 200)
         << "\nNewest crash log:\n" << newest_crash_tail();
-    return out.str();
+    return redact_local_paths(out.str());
 }
 
 bool save_bundle(std::string &path, std::string &error)

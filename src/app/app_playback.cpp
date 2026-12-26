@@ -1594,6 +1594,7 @@ void begin_play_track(const Track &t, int index)
     const std::string thumb_url = playback_thumb_url(t);
     g_state.current_thumbnail_url = thumb_url;
     g_state.current_track_id = t.id;
+    g_state.current_track_is_podcast = t.is_podcast;
     g_state.current_track_number = t.track_number;
     g_state.current_track_start_offset = 0.0;
     g_state.automix_active = false;
@@ -1644,6 +1645,7 @@ void replay_current_track()
     t.album_id = g_state.current_album_id;
     t.thumbnail_url = g_state.current_thumbnail_url;
     t.url = g_state.current_track_url;
+    t.is_podcast = g_state.current_track_is_podcast;
     begin_play_track(t, g_state.current_track_index);
 }
 
@@ -2058,6 +2060,7 @@ void adopt_fade_track(const Track &consumed, int consumed_index)
     g_state.current_artist = consumed.artist;
     g_state.current_thumbnail_url = playback_thumb_url(consumed);
     g_state.current_track_id = consumed.id;
+    g_state.current_track_is_podcast = consumed.is_podcast;
     g_state.current_track_number = consumed.track_number;
     g_state.current_track_start_offset = 0.0;
     g_state.current_album_id = consumed.album_id;
@@ -2234,9 +2237,10 @@ void start_manual_crossfade(const Track &t, int index,
     g_cf.index = index;
     adopt_fade_track(t, index);
 
-    g_cf.user_volume = (float)g_player->get_property_double("volume");
-    if (g_cf.user_volume <= 0.0f)
-        g_cf.user_volume = 100.0f;
+    {
+        const double volume = g_player->get_property_double("volume");
+        g_cf.user_volume = volume >= 0.0 ? (float)volume : 100.0f;
+    }
     g_fade_player->set_stream_record("");
     g_fade_player->set_volume(0);
     g_cf.seconds = seconds;
@@ -2613,7 +2617,9 @@ void maybe_start_crossfade()
                 pick.track.album_id == g_state.current_album_id &&
                 g_state.current_track_number > 0 &&
                 pick.track.track_number == g_state.current_track_number + 1;
-            pin.podcast = g_state.current_tab == Tab::Podcasts;
+            pin.podcast = g_state.current_track_is_podcast || pick.track.is_podcast ||
+                          g_state.current_tab == Tab::Podcasts ||
+                          g_state.current_playlist_source == PlaylistSource::PODCAST;
             pin.long_mix = dur > 900.0 || pin.in_duration_sec > 900.0;
             pin.exclusive_audio = g_state.settings.audio_exclusive;
             pin.fullscreen_video = g_state.video_active || g_state.video_loading.load();
@@ -2707,9 +2713,10 @@ void maybe_start_crossfade()
             g_cf.track = consumed;
             g_cf.index = -1;
             adopt_fade_track(consumed, -1);
-            g_cf.user_volume = (float)g_player->get_property_double("volume");
-            if (g_cf.user_volume <= 0.0f)
-                g_cf.user_volume = 100.0f;
+            {
+                const double volume = g_player->get_property_double("volume");
+                g_cf.user_volume = volume >= 0.0 ? (float)volume : 100.0f;
+            }
             stop_video_target(false);
             g_fade_player->set_stream_record("");
             g_fade_player->set_volume(0);
@@ -2871,9 +2878,10 @@ void maybe_start_crossfade()
     // Start the next track silently on the helper player at 0.0 s, 1.0x with
     // a clean chain (no scaletempo / AutoMix EQ); the per-frame volume ramp
     // below fades the two into each other.
-    g_cf.user_volume = (float)g_player->get_property_double("volume");
-    if (g_cf.user_volume <= 0.0f)
-        g_cf.user_volume = 100.0f;
+    {
+        const double volume = g_player->get_property_double("volume");
+        g_cf.user_volume = volume >= 0.0 ? (float)volume : 100.0f;
+    }
     // The helper player must be free for this fade.
     stop_video_target(false);
     g_fade_player->set_stream_record("");

@@ -344,6 +344,7 @@ void draw_lyrics_empty_state(AppState &state, const Track &display, bool instrum
                       !instrumental))
     {
         state.lyrics_refresh_requested = true;
+        state.lyrics_force_refresh_requested = true;
     }
     if (centered_pill("lyrics_empty_studio", "Open in Studio", UiIcon::Studio))
         ui_activate_tab(state, Tab::Studio);
@@ -353,6 +354,7 @@ void draw_lyrics_empty_state(AppState &state, const Track &display, bool instrum
         {
             g_instrumental_ids.erase(display.id);
             state.lyrics_refresh_requested = true;
+            state.lyrics_force_refresh_requested = true;
             state.repaint_requested = true;
         }
     }

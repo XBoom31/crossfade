@@ -3,7 +3,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -18,6 +20,7 @@ struct Record
     uint64_t id = 0;
     std::string name;
     bool active = true;
+    bool failed = false;
     double start_ms = 0.0;
     double duration_ms = 0.0;
 };
@@ -95,7 +98,21 @@ void spawn(const char *name, std::function<void()> fn)
     entry.finished = finished;
     entry.record = record;
     entry.thread = std::thread([fn = std::move(fn), finished, record]() mutable {
-        fn();
+        bool threw = false;
+        try
+        {
+            fn();
+        }
+        catch (const std::exception &e)
+        {
+            threw = true;
+            std::fprintf(stderr, "[task] %s threw: %s\n", record->name.c_str(), e.what());
+        }
+        catch (...)
+        {
+            threw = true;
+            std::fprintf(stderr, "[task] %s threw an unknown exception\n", record->name.c_str());
+        }
         // Decrement while holding g_mu *before* publishing `finished`. spawn()
         // prunes under g_mu and joins any entry whose `finished` flag is set;
         // setting it first let the main thread join this worker while the
@@ -104,6 +121,7 @@ void spawn(const char *name, std::function<void()> fn)
             std::lock_guard<std::mutex> done_lock(g_mu);
             --g_active;
             record->active = false;
+            record->failed = threw;
             record->duration_ms = clock_ms() - record->start_ms;
         }
         finished->store(true);
@@ -166,6 +184,7 @@ std::vector<Snapshot> snapshot()
         s.id = r->id;
         s.name = r->name;
         s.active = r->active;
+        s.failed = r->failed;
         s.start_ms = r->start_ms;
         s.duration_ms = r->duration_ms;
         out.push_back(std::move(s));

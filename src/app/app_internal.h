@@ -204,7 +204,7 @@ void prefetch_hovered_track(const std::string &video_id);
 // channel whenever the page changes. Safe to call every frame.
 void prefetch_visible_list_if_aggressive();
 void search_suggest_and_update(const std::string &query, int expect_id);
-void load_lyrics_worker(std::string track_id, int expect_seq);
+void load_lyrics_worker(std::string track_id, int expect_seq, bool force = false);
 // Warm the lyrics cache for upcoming queue rows without touching the panel.
 void prefetch_lyrics(const std::vector<std::string> &track_ids);
 // Fetch/cache YouTube chapter markers for a track and publish them for the

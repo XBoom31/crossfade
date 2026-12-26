@@ -27,7 +27,7 @@
 namespace
 {
 
-constexpr const wchar_t *kWindowClass = L"CrossfadeWinPlatformSmoke";
+constexpr const wchar_t *kWindowClass = L"crossfade-win-platform-smoke";
 constexpr const char *kAumid = "crossfade.Smoke";
 
 struct Options

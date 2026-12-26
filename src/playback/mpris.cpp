@@ -96,8 +96,8 @@ static GVariant *build_metadata_gvariant(const Track &track, double duration_sec
 struct MprisPlayer::Impl
 {
 public:
-    Impl(AppState &state, MpvPlayer *&player)
-        : m_state(state), m_player(player),
+    Impl(AppState &state, std::function<MpvPlayer *()> player_provider)
+        : m_state(state), m_player_provider(std::move(player_provider)),
           m_connection(nullptr), m_root_registration_id(0), m_player_registration_id(0),
           m_playing(false), m_position(0), m_volume(1.0), m_duration(0)
     {
@@ -213,7 +213,11 @@ public:
 
 private:
     AppState &m_state;
-    MpvPlayer *&m_player;
+    std::function<MpvPlayer *()> m_player_provider;
+    MpvPlayer *active_player() const
+    {
+        return m_player_provider ? m_player_provider() : nullptr;
+    }
     GDBusConnection *m_connection;
     guint m_root_registration_id;
     guint m_player_registration_id;
@@ -267,7 +271,8 @@ private:
         Impl *self = (Impl *)user_data;
         if (strcmp(method_name, "Play") == 0)
         {
-            self->m_player->set_paused(false);
+            if (MpvPlayer *player = self->active_player())
+                player->set_paused(false);
             self->m_state.playing = true;
             self->update_playback_status(true);
             self->m_state.repaint_requested = true;
@@ -275,7 +280,8 @@ private:
         }
         else if (strcmp(method_name, "Pause") == 0)
         {
-            self->m_player->set_paused(true);
+            if (MpvPlayer *player = self->active_player())
+                player->set_paused(true);
             self->m_state.playing = false;
             self->update_playback_status(false);
             self->m_state.repaint_requested = true;
@@ -287,7 +293,8 @@ private:
             // play/pause intent (UI icon, crossfade gating, the next start
             // event), so an async `cycle pause` must flip it here too.
             const bool playing = !self->m_state.playing.load();
-            self->m_player->set_paused(!playing);
+            if (MpvPlayer *player = self->active_player())
+                player->set_paused(!playing);
             self->m_state.playing = playing;
             self->update_playback_status(playing);
             self->m_state.repaint_requested = true;
@@ -295,7 +302,8 @@ private:
         }
         else if (strcmp(method_name, "Stop") == 0)
         {
-            self->m_player->stop();
+            if (MpvPlayer *player = self->active_player())
+                player->stop();
             self->m_state.playing = false;
             self->update_playback_status(false);
             self->m_state.repaint_requested = true;
@@ -320,7 +328,8 @@ private:
             double pos = self->m_position + offset / 1000000.0;
             if (pos < 0)
                 pos = 0;
-            self->m_player->seek(pos);
+            if (MpvPlayer *player = self->active_player())
+                player->seek(pos);
             self->m_position = pos;
             self->emit_seeked(pos);
             g_dbus_method_invocation_return_value(invocation, nullptr);
@@ -331,7 +340,8 @@ private:
             gint64 position;
             g_variant_get(parameters, "(sx)", &track_id, &position);
             double pos = position / 1000000.0;
-            self->m_player->seek(pos);
+            if (MpvPlayer *player = self->active_player())
+                player->seek(pos);
             self->m_position = pos;
             self->emit_seeked(pos);
             g_dbus_method_invocation_return_value(invocation, nullptr);
@@ -404,7 +414,8 @@ private:
             if (vol > 1.0)
                 vol = 1.0;
             self->m_volume = vol;
-            self->m_player->set_volume((int)(vol * 100));
+            if (MpvPlayer *player = self->active_player())
+                player->set_volume((int)(vol * 100));
             self->emit_properties_changed(); // safe
             return TRUE;
         }
@@ -542,8 +553,8 @@ private:
 // ------------------------------------------------------------
 // Public interface
 // ------------------------------------------------------------
-MprisPlayer::MprisPlayer(AppState &state, MpvPlayer *&player, void *)
-    : pImpl(std::make_unique<Impl>(state, player)) {}
+MprisPlayer::MprisPlayer(AppState &state, std::function<MpvPlayer *()> player_provider, void *)
+    : pImpl(std::make_unique<Impl>(state, std::move(player_provider))) {}
 
 MprisPlayer::~MprisPlayer() = default;
 

@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -1189,8 +1190,20 @@ def _ytdlp_cookie_file():
             lines.append("%s\t%s\t/\tTRUE\t%d\t%s\t%s"
                          % (domain, subdomains, expire, name, value))
     try:
-        with open(out, "w", encoding="ascii", errors="replace") as f:
-            f.write("\n".join(lines) + "\n")
+        fd, tmp = tempfile.mkstemp(prefix=".crossfade-cookies-", suffix=".txt",
+                                   dir=_config_dir())
+        try:
+            os.chmod(tmp, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii", errors="replace") as f:
+                f.write("\n".join(lines) + "\n")
+            os.replace(tmp, out)
+            secure_auth_file(out)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except OSError:
         return ""
     return out

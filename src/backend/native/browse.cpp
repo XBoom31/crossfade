@@ -2128,6 +2128,11 @@ std::string url_encode(const std::string &text)
     return out;
 }
 
+// True when a lyrics provider failed at the transport/rate-limit level during
+// the current lyrics cascade. A provider miss is cacheable as "no lyrics"; an
+// outage/429 is not.
+thread_local bool g_lyrics_provider_transport_failed = false;
+
 std::string get_text(const std::string &url, long long *ms = nullptr)
 {
     std::string jar;
@@ -2138,7 +2143,14 @@ std::string get_text(const std::string &url, long long *ms = nullptr)
     const HttpResult res = http_get(url, headers, jar);
     if (ms)
         *ms = res.ms;
-    return res.ok ? res.body : std::string();
+    if (!res.ok)
+    {
+        if (res.status == 0 || res.status == 403 || res.status == 408 ||
+            res.status == 429 || res.status >= 500)
+            g_lyrics_provider_transport_failed = true;
+        return {};
+    }
+    return res.body;
 }
 
 struct UWord
@@ -3767,6 +3779,7 @@ bool lyrics(const std::string &video_id, const std::string &target_lang,
     auto synced = [](const std::string &payload) {
         return payload.find("\"synced\":true") != std::string::npos;
     };
+    g_lyrics_provider_transport_failed = false;
     // 1. Try Unison by video_id first (fast, word-synced TTML with duet agents & x-bg,
     //    and works even when YouTube's NEXT seed metadata is slow or incomplete).
     std::string result = unison_lyrics(video_id, "", "", 0, target_lang);
@@ -3878,6 +3891,11 @@ bool lyrics(const std::string &video_id, const std::string &target_lang,
         plain = result;
     if (plain.empty())
     {
+        if (g_lyrics_provider_transport_failed)
+        {
+            error = "Lyrics providers unavailable";
+            return false;
+        }
         json = "{\"none\":true}";
         return true;
     }

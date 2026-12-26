@@ -23,6 +23,7 @@
 #include "writeback.h"
 #include "library.h"
 #include "diagnostics.h"
+#include "atomic_file.h"
 #include "tunables.h"
 #include "shortcuts.h"
 #include "data_transfer.h"
@@ -31,6 +32,7 @@
 #include "misc/cpp/imgui_stdlib.h"
 #include "imgui_internal.h"
 #include <fstream>
+#include <sstream>
 #include <filesystem>
 #include <cctype>
 #include <cstring>
@@ -168,17 +170,22 @@ static float elem_value(const Settings &s, const char *key)
     return it != s.ui_elements.end() ? it->second : 1.0f;
 }
 
-void save_settings(const Settings &settings)
+static void (*g_settings_save_filter)(Settings &) = nullptr;
+
+void set_settings_save_filter(void (*fn)(Settings &)) { g_settings_save_filter = fn; }
+
+void save_settings(const Settings &input)
 {
+    Settings settings = input;
+    if (g_settings_save_filter)
+        g_settings_save_filter(settings);
     const std::string path = settings_file_path();
     // The rest of the persistence stack creates the config dir lazily; do the
     // same here so a settings change made before the first periodic save
     // (e.g. on a fresh install) isn't silently dropped.
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
-    std::ofstream out(path);
-    if (!out)
-        return;
+    std::ostringstream out;
     out << "{"
         << mixsettings::fields_json(settings) << ","
         << "\"audio_exclusive\":" << (settings.audio_exclusive ? "true" : "false") << ","
@@ -260,7 +267,7 @@ void save_settings(const Settings &settings)
         << ",\"auto_sync_mode\":" << std::max(0, std::min(2, settings.auto_sync_mode))
         << ",\"auto_sync_karaoke_sep\":" << (settings.auto_sync_karaoke_sep ? "true" : "false")
         << ",\"auto_sync_diarization_mode\":" << std::max(0, std::min(2, settings.auto_sync_diarization_mode))
-        << ",\"auto_sync_max_duration_min\":" << std::max(1, std::min(180, settings.auto_sync_max_duration_min))
+        << ",\"auto_sync_max_duration_min\":" << std::max(1, std::min(30, settings.auto_sync_max_duration_min))
         << ",\"auto_sync_ac_only\":" << (settings.auto_sync_ac_only ? "true" : "false")
         << ",\"auto_sync_idle_only_tier3\":" << (settings.auto_sync_idle_only_tier3 ? "true" : "false")
         << ",\"auto_sync_cpu_pct\":" << std::max(5, std::min(100, settings.auto_sync_cpu_pct))
@@ -328,7 +335,8 @@ void save_settings(const Settings &settings)
             << ",\"rq_curve_max_bands\":" << c.max_bands
             << ",\"rq_curve_rate\":" << c.sample_rate;
     }
-    out << ",\"discord_client_id\":\"" << settings.discord_client_id << "\""
+    out << ",\"discord_rpc_enabled\":" << (settings.discord_rpc_enabled ? "true" : "false")
+        << ",\"discord_client_id\":\"" << json_escape(settings.discord_client_id) << "\""
         << ",\"server_sync\":" << (settings.server_sync ? "true" : "false")
         << ",\"playlist_pull\":" << (settings.playlist_pull ? "true" : "false")
         << ",\"notes\":\"" << json_escape(settings.notes) << "\""
@@ -351,11 +359,19 @@ void save_settings(const Settings &settings)
     for (const auto &def : ui_element_defs())
         out << ",\"ui_elem_" << def.key << "\":" << elem_value(settings, def.key);
     out << "}";
-    out.close();
+    // Keep the previous good copy for recovery, then replace atomically.
+    std::error_code copy_ec;
+    if (std::filesystem::is_regular_file(path, copy_ec))
+        std::filesystem::copy_file(path, path + ".bak",
+                                   std::filesystem::copy_options::overwrite_existing,
+                                   copy_ec);
+    if (!atomic_file::replace_text(path, out.str()))
+        diagnostics::log("settings", "Failed to save settings atomically: " + path);
 }
 
 Settings load_settings()
 {
+    static bool s_backup_attempted = false;
     Settings s; // defaults
     std::ifstream in(settings_file_path());
     if (!in.good())
@@ -365,7 +381,20 @@ Settings load_settings()
     std::string json((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
     if (json.empty())
+    {
+        const std::string path = settings_file_path();
+        if (!s_backup_attempted)
+        {
+            s_backup_attempted = true;
+            std::error_code ec;
+            if (std::filesystem::exists(path + ".bak", ec) &&
+                std::filesystem::copy_file(path + ".bak", path,
+                                           std::filesystem::copy_options::overwrite_existing,
+                                           ec))
+                return load_settings();
+        }
         return s; // empty file -> return defaults
+    }
 
     try
     {
@@ -457,7 +486,7 @@ Settings load_settings()
                 std::max(0, std::min(2, (int)std::lround(get_float("auto_sync_diarization_mode"))));
         if (json.find("\"auto_sync_max_duration_min\"") != std::string::npos)
             s.auto_sync_max_duration_min =
-                std::max(1, std::min(180, (int)std::lround(get_float("auto_sync_max_duration_min"))));
+                std::max(1, std::min(30, (int)std::lround(get_float("auto_sync_max_duration_min"))));
         if (json.find("\"auto_sync_ac_only\"") != std::string::npos)
             s.auto_sync_ac_only = get_bool("auto_sync_ac_only");
         if (json.find("\"auto_sync_idle_only_tier3\"") != std::string::npos)
@@ -623,6 +652,8 @@ Settings load_settings()
         if (json.find("\"rq_auto_room\"") != std::string::npos)
             s.room_eq_auto_room = get_bool("rq_auto_room");
         s.discord_client_id = get_str("discord_client_id");
+        if (json.find("\"discord_rpc_enabled\"") != std::string::npos)
+            s.discord_rpc_enabled = get_bool("discord_rpc_enabled");
         if (json.find("\"server_sync\"") != std::string::npos)
             s.server_sync = get_bool("server_sync");
         if (json.find("\"playlist_pull\"") != std::string::npos)
@@ -874,7 +905,23 @@ Settings load_settings()
     }
     catch (const std::exception &e)
     {
-        fprintf(stderr, "Failed to parse settings: %s. Using defaults.\n", e.what());
+        fprintf(stderr, "Failed to parse settings: %s. Trying backup / defaults.\n", e.what());
+        const std::string path = settings_file_path();
+        std::error_code ec;
+        std::filesystem::copy_file(path, path + ".corrupt",
+                                   std::filesystem::copy_options::overwrite_existing, ec);
+        if (!s_backup_attempted)
+        {
+            s_backup_attempted = true;
+            if (std::filesystem::exists(path + ".bak", ec) &&
+                std::filesystem::copy_file(path + ".bak", path,
+                                           std::filesystem::copy_options::overwrite_existing,
+                                           ec))
+            {
+                diagnostics::log("settings", "settings.json was corrupt; restored from .bak");
+                return load_settings();
+            }
+        }
         return Settings(); // return defaults on error
     }
     return s;
@@ -1719,18 +1766,6 @@ static bool settings_input_hint(const char *label, const char *hint, char *buf,
     if (ui_kbd::native_focus_wanted(id))
         ImGui::SetKeyboardFocusHere();
     const bool changed = ImGui::InputTextWithHint(label, hint, buf, size, flags);
-    ui_kbd::item_text(ui_m().radius_sm);
-    return changed;
-}
-
-static bool settings_input_hint(const char *label, const char *hint,
-                                std::string *value,
-                                ImGuiInputTextFlags flags = 0)
-{
-    const ImGuiID id = ImGui::GetID(label);
-    if (ui_kbd::native_focus_wanted(id))
-        ImGui::SetKeyboardFocusHere();
-    const bool changed = ImGui::InputTextWithHint(label, hint, value, flags);
     ui_kbd::item_text(ui_m().radius_sm);
     return changed;
 }
@@ -2756,7 +2791,7 @@ void draw_settings_panel(AppState &state)
             settings_group_label("Transition");
             if (settings_toggle_row("##automix_respect_album", "Respect album order",
                                     &state.settings.automix_respect_album,
-                                    "Consecutive tracks from the same album transition gaplessly without overlap or trimming."))
+                                    "Consecutive tracks from the same album hand off without overlap or trimming (plain file-load hand-off, not sample-accurate gapless)."))
                 save = true;
             if (settings_toggle_row("##automix_bass_swap", "Bass-swap EQ",
                                     &state.settings.automix_bass_swap,
@@ -2901,6 +2936,8 @@ void draw_settings_panel(AppState &state)
         settings_help("Place an MMS/wav2vec2 CTC ONNX model + vocab.json in this folder, plus "
                       "optional MDX-Net vocal/karaoke ONNX models with matching .onnx.json metadata. "
                       "No models are bundled or downloaded by the app.");
+        if (ui_ghost_button("Open models folder", ImVec2(180.0f * m.layout_scale, m.control_h)))
+            diagnostics::open_folder(models_dir);
 
         settings_group_label("Automatic background sync");
         {
@@ -2939,7 +2976,7 @@ void draw_settings_panel(AppState &state)
                 save = true;
             if (settings_slider_int_row(
                     "##auto_sync_max_duration", "Max track duration",
-                    &state.settings.auto_sync_max_duration_min, 1, 180, "%d min",
+                    &state.settings.auto_sync_max_duration_min, 1, 30, "%d min",
                     "Background sync skips longer mixes; manual Re-sync still works.",
                     [](int v) { return std::to_string(v) + " min"; }))
                 save = true;
@@ -3210,7 +3247,7 @@ void draw_settings_panel(AppState &state)
             save = true;
         if (settings_toggle_row("##audio_exclusive", "Exclusive audio output",
                                 &state.settings.audio_exclusive,
-                                "Bypass overlapping blends and use a clean gapless hand-off when exclusive audio output is active."))
+                                "Ask the audio backend for exclusive output and disable overlapping blends. If the backend does not support exclusive mode, playback still uses the normal output."))
             save = true;
         if (settings_toggle_row("##eq_enabled", "Equalizer",
                                 &state.settings.eq_enabled,
@@ -3410,13 +3447,9 @@ void draw_settings_panel(AppState &state)
                                 &state.settings.playlist_pull,
                                 "Pull your account playlists into the Playlists panel on open (cached, read-only). Turning this off leaves them to a manual refresh."))
             save = true;
-        settings_row_label("Discord Rich Presence",
-                           state.settings.discord_client_id.empty() ? "Off" : "Configured",
-                           "Paste an application client id from discord.com/developers. Restart crossfade after changing it.");
-        ImGui::SetNextItemWidth(field_w);
-        settings_input_hint("##discord_id", "Application client id",
-                                 &state.settings.discord_client_id);
-        if (ImGui::IsItemDeactivatedAfterEdit())
+        if (settings_toggle_row("##discord_rpc", "Discord Rich Presence",
+                                &state.settings.discord_rpc_enabled,
+                                "Shows the current track in your Discord profile. Uses the built-in crossfade app; no setup needed."))
             save = true;
         ImGui::Dummy(ImVec2(0.0f, m.space_2));
         if (settings_toggle_row("##notifications", "Desktop notifications",
@@ -3678,6 +3711,7 @@ void draw_settings_panel(AppState &state)
             {
                 state.settings.lyrics_translation_language = codes[current];
                 state.lyrics_refresh_requested = true;
+                state.lyrics_force_refresh_requested = true;
                 save = true;
             }
         }
@@ -4359,9 +4393,18 @@ void draw_settings_panel(AppState &state)
             }
             if (settings_toggle_row("##warm_close", "Closing the window keeps running",
                                     &state.settings.warm_close_hides,
-                                    "Hide instead of quitting when the window is closed. Use `crossfade --quit` to stop the background instance."))
+                                    "Hide instead of quitting when the window is closed."))
                 save = true;
+#ifdef P100_WINDOWS
+            settings_help("Reopen from the Start Menu. Quit background instances with the button below.");
+#else
             settings_help("xinitrc: `crossfade --warm &`. Later: `crossfade` shows it, `crossfade --toggle` hides/shows, `crossfade --quit` exits.");
+#endif
+            if (ui_ghost_button("Quit crossfade", ImVec2(170.0f * m.layout_scale, m.control_h)))
+            {
+                state.quit_requested = true;
+                save = true;
+            }
         }
     }
     if (s_settings_category == SC_DATA)

@@ -245,7 +245,12 @@ std::chrono::steady_clock::time_point g_loading_since;
 static void discord_apply_client_id()
 {
     const char *env = getenv("P100_DISCORD_CLIENT_ID");
-    discord_rpc_start(env && *env ? env : g_state.settings.discord_client_id);
+    std::string id;
+    if (env && *env)
+        id = env;
+    else if (g_state.settings.discord_rpc_enabled)
+        id = kDefaultDiscordClientId;
+    discord_rpc_start(id);
 }
 
 // While a crossfade runs, the incoming track lives on the helper player.
@@ -1232,9 +1237,26 @@ int app_run(int argc, char **argv)
     power::refresh();
     diagnostics::init();
     const bool safe_mode = diagnostics::safe_mode_requested() || g_state.settings.safe_mode;
+    static bool g_safe_restore_valid = false;
+    static bool g_safe_backdrop_shader = false;
+    static bool g_safe_album_backdrop = false;
+    static bool g_safe_warm_stream_resolver = true;
     if (safe_mode)
     {
         // Override in memory only: the user's saved preferences stay intact.
+        g_safe_backdrop_shader = g_state.settings.backdrop_shader;
+        g_safe_album_backdrop = g_state.settings.album_backdrop;
+        g_safe_warm_stream_resolver = g_state.settings.warm_stream_resolver;
+        g_safe_restore_valid = true;
+        g_state.settings.safe_mode = false; // one-shot
+        set_settings_save_filter([](Settings &s) {
+            if (!g_safe_restore_valid)
+                return;
+            s.backdrop_shader = g_safe_backdrop_shader;
+            s.album_backdrop = g_safe_album_backdrop;
+            s.warm_stream_resolver = g_safe_warm_stream_resolver;
+            s.safe_mode = false;
+        });
         g_state.settings.backdrop_shader = false;
         g_state.settings.album_backdrop = false;
         g_state.settings.warm_stream_resolver = false;
@@ -1314,6 +1336,29 @@ int app_run(int argc, char **argv)
         else
         {
             diagnostics::log("library", "SQLite library ready");
+            // Keep one rolling daily backup so a bad DB never means total loss.
+            try
+            {
+                const std::string backup = p100_config_path("library-backup-auto.db");
+                std::error_code bec;
+                bool due = true;
+                if (std::filesystem::exists(backup, bec))
+                {
+                    const auto mt = std::filesystem::last_write_time(backup, bec);
+                    if (!bec)
+                    {
+                        const auto now_ft = std::filesystem::file_time_type::clock::now();
+                        due = (now_ft - mt) > std::chrono::hours(24);
+                    }
+                }
+                if (due)
+                {
+                    std::string berr;
+                    if (!library::backup_to(backup, berr))
+                        diagnostics::log("library", "auto backup failed: " + berr);
+                }
+            }
+            catch (...) {}
         }
 
         g_state.liked_tracks = load_liked_tracks();
@@ -1356,8 +1401,8 @@ int app_run(int argc, char **argv)
     // ---- desktop notifications ----
 #ifdef P100_WINDOWS
     {
-        char exe_path[MAX_PATH] = {};
-        GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
+        char exe_path[32768] = {};
+        GetModuleFileNameA(nullptr, exe_path, (DWORD)sizeof(exe_path));
         notify_init_done = win_notify::init("crossfade.music", "crossfade", exe_path);
     }
 #else
@@ -1566,7 +1611,8 @@ int app_run(int argc, char **argv)
         native_window = (void *)wm_info.info.win.window;
     apply_window_chrome(window);
 #endif
-    auto mpris = std::make_unique<MprisPlayer>(g_state, g_player_raw, native_window);
+    auto mpris = std::make_unique<MprisPlayer>(
+        g_state, []() { return display_player(); }, native_window);
     g_mpris = mpris.get();
     diagnostics::mark("mpris");
 
@@ -2246,7 +2292,11 @@ int app_run(int argc, char **argv)
                                 s_hide_notified = true;
                                 show_notification(
                                     "crossfade is still running",
-                                    "Use `crossfade` to reopen it, or `crossfade --quit` to stop it.");
+#ifdef P100_WINDOWS
+                                    "Reopen it from the Start Menu, or quit from Settings -> System -> Warm start.");
+#else
+                                    "Reopen it with `crossfade`, or quit from Settings -> System -> Warm start.");
+#endif
                             }
                         }
                         else
@@ -2600,14 +2650,20 @@ int app_run(int argc, char **argv)
 
         {
 
-            // Only count a listen once 10s of real playback have elapsed.
-            // Wall-clock is only accumulated while playing, so pauses and
-            // skipped tracks don't count.
+            // Only count a listen once 10s of actual media playback have
+            // elapsed. Pauses, buffering stalls, seeks and sleep/wake jumps
+            // don't count, and playback speed scales the accumulated time.
             double frame_dt = std::chrono::duration<double>(now - last_frame_time).count();
             last_frame_time = now;
-            if (g_state.playing && !g_state.listen_counted && !g_state.listen_track_id.empty())
+            frame_dt = std::clamp(frame_dt, 0.0, 1.0);
+            MpvPlayer *listen_player = display_player();
+            const bool listen_stalled =
+                listen_player && (listen_player->is_buffering() || listen_player->is_seeking());
+            if (g_state.playing && !listen_stalled && !g_state.listen_counted &&
+                !g_state.listen_track_id.empty())
             {
-                g_state.listen_seconds += frame_dt;
+                const double rate = std::clamp((double)g_state.settings.playback_speed, 0.25, 4.0);
+                g_state.listen_seconds += frame_dt * rate;
                 if (g_state.listen_seconds >= 10.0)
                 {
                     commit_play_count();
@@ -3455,7 +3511,10 @@ int app_run(int argc, char **argv)
                 }
             }
             {
-                bool want = g_state.lyrics_refresh_requested.exchange(false);
+                const bool explicit_refresh =
+                    g_state.lyrics_force_refresh_requested.exchange(false);
+                bool want =
+                    g_state.lyrics_refresh_requested.exchange(false) || explicit_refresh;
                 if (g_state.lyrics_dirty)
                 {
                     g_state.lyrics_dirty = false;
@@ -3471,15 +3530,15 @@ int app_run(int argc, char **argv)
                 {
                     auto snap = std::atomic_load(&g_state.lyrics);
                     bool have = snap && snap->track_id == g_state.lyrics_requested_id && snap->lyrics.ok;
-                    if (!have && !same_inflight)
+                    if ((!have || explicit_refresh) && !same_inflight)
                     {
                         g_state.lyrics_seq++;
                         g_state.lyrics_loading = true;
                         const std::string lyrics_id = g_state.lyrics_requested_id;
                         s_lyrics_inflight = lyrics_id;
                         const int lyrics_seq = (int)g_state.lyrics_seq;
-                        tasks::spawn("lyrics", [lyrics_id, lyrics_seq]() {
-                            load_lyrics_worker(lyrics_id, lyrics_seq);
+                        tasks::spawn("lyrics", [lyrics_id, lyrics_seq, explicit_refresh]() {
+                            load_lyrics_worker(lyrics_id, lyrics_seq, explicit_refresh);
                         });
                     }
                 }
@@ -3737,6 +3796,10 @@ int app_run(int argc, char **argv)
                     s_last_saved = g_state.settings;
                     s_settings_saved = true;
                 }
+                if (const std::string note = library::take_recovery_note(); !note.empty())
+                    ui_notify(UiNotifyType::Warning, "Library recovered", note, 10.0f);
+                if (const std::string write_err = library::take_write_error(); !write_err.empty())
+                    ui_notify(UiNotifyType::Error, "Could not save library", write_err, 8.0f);
 
                 // DB writes (history/counts/log/queue) can take tens of ms on
                 // Windows, which used to land as a periodic ~50 ms UI hitch.

@@ -1477,7 +1477,7 @@ bool enqueue_auto_job(const std::string &track_id, Job job, syncsched::Tier tier
 
 bool auto_duration_ok(const AppState &state, const Track &track)
 {
-    const int cap_min = std::max(1, std::min(180, state.settings.auto_sync_max_duration_min));
+    const int cap_min = std::max(1, std::min(30, state.settings.auto_sync_max_duration_min));
     const int cap_sec = cap_min * 60;
     if (track.duration_sec > cap_sec)
         return false;

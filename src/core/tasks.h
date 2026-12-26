@@ -20,6 +20,7 @@ struct Snapshot
     uint64_t id = 0;
     std::string name;
     bool active = false;
+    bool failed = false;
     double start_ms = 0.0;    // steady clock, ms
     double duration_ms = 0.0; // finished only
 };

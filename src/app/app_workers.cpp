@@ -537,20 +537,27 @@ void load_chapters_worker(std::string track_id, int expect_seq)
     g_state.repaint_requested = true;
 }
 
-void load_lyrics_worker(std::string track_id, int expect_seq)
+void load_lyrics_worker(std::string track_id, int expect_seq, bool force)
 {
     Lyrics lx;
-    const bool have_cached = load_lyrics_cache(track_id, lx) &&
-                             (lx.none ||
-                              lx.translation_lang ==
-                                  lyrics_translation_language());
+    bool have_cached = load_lyrics_cache(track_id, lx) &&
+                       (lx.none ||
+                        lx.translation_lang ==
+                            lyrics_translation_language());
+    if (force)
+    {
+        have_cached = false;
+        // A cached "no lyrics" answer is not a useful fallback for an explicit refetch.
+        if (lx.none)
+            lx = Lyrics{};
+    }
     if (!have_cached)
     {
         Lyrics fresh;
         if (fetch_lyrics(track_id, fresh))
         {
             lx = std::move(fresh);
-            save_lyrics_cache(track_id, lx); // caches real lyrics and "none" results
+            save_lyrics_cache(track_id, lx); // caches real lyrics and definitive "none" results
         }
         else if (!lx.ok)
         {

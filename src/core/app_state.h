@@ -373,6 +373,7 @@ struct AppState
     std::string current_artist = "";
     std::string current_thumbnail_url;
     std::string current_track_id;
+    bool current_track_is_podcast = false;
     int current_track_number = 0;
     double current_track_start_offset = 0.0;
     std::string current_album_id;
@@ -547,6 +548,7 @@ struct AppState
     std::atomic<int> lyrics_seq{0};                    // bumped per spawn (stale-guard)
     std::atomic<bool> lyrics_loading{false};
     std::atomic<bool> lyrics_refresh_requested{false}; // set by bottom-bar toggle
+    std::atomic<bool> lyrics_force_refresh_requested{false}; // explicit Retry/Refetch
     std::string lyrics_requested_id;                   // track to fetch (main thread)
     bool lyrics_dirty = false;                         // set on track start (main thread)
 

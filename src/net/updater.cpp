@@ -727,7 +727,7 @@ void start_update()
     std::wstring params;
     if (!local_cmd.empty() && std::filesystem::exists(local_cmd))
     {
-        params = L"/c \"" + local_cmd.wstring() + L"\"";
+        params = L"/c \"" + local_cmd.wstring() + L"\" --silent";
     }
     else
     {
@@ -738,7 +738,7 @@ void start_update()
                  L"$u='https://github.com/XBoom31/crossfade/releases/latest/download/install-crossfade.cmd';"
                  L"$p=Join-Path $env:TEMP 'crossfade-update.cmd';"
                  L"Invoke-WebRequest -UseBasicParsing $u -OutFile $p;"
-                 L"Start-Process cmd.exe -ArgumentList '/c',$p\"";
+                 L"Start-Process cmd.exe -ArgumentList '/c',($p + ' --silent')\"";
     }
 
     const HINSTANCE r = ShellExecuteW(nullptr, L"open", file.c_str(), params.c_str(), nullptr,

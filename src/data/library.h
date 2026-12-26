@@ -22,6 +22,10 @@ std::vector<Track> search_tracks(const std::string &query, int limit = 200);
 // Diagnostics/backup.
 bool backup_to(const std::string &path, std::string &error);
 bool integrity_check(std::string &result);
+// Last failed save/transaction (cleared when returned), and a one-shot note
+// when a corrupt library was backed up and reset at startup.
+std::string take_write_error();
+std::string take_recovery_note();
 
 // Persistence (called by the legacy save_* wrappers in ui_helpers.cpp).
 void save_liked(const std::vector<Track> &tracks);

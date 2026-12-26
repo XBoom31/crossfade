@@ -451,11 +451,15 @@ void draw_room_eq_panel(AppState &state)
             status = roomeq::status();
         }
     }
+#ifndef P100_WINDOWS
     if (ImGui::Checkbox("Switch rooms with the output device", &st.room_eq_auto_room))
         save_settings(st);
     const std::string dev_label = rooms::output_device_label();
     room_help(dev_label.empty() ? "Output device: unknown (switch rooms manually)."
                                 : ("Listening on: " + dev_label).c_str());
+#else
+    room_help("Automatic room switching follows the default output device on Linux only.");
+#endif
 
     room_gap();
     ImGui::TextUnformatted("Microphone");

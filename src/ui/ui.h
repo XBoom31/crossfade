@@ -292,6 +292,7 @@ PlaylistSource playlist_source_for_tab(Tab tab);
 
 // Settings
 void save_settings(const Settings &settings);
+void set_settings_save_filter(void (*fn)(Settings &));
 Settings load_settings();
 void draw_settings_panel(AppState &state);
 // Poll the detached sign-in helper's result/log. Main thread, every frame;

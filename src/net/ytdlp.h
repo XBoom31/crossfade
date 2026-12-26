@@ -30,6 +30,8 @@ struct Track
     bool from_queue_source = false;
     // True for a row that comes from the offline video cache (Downloads).
     bool is_video = false;
+    // True for a podcast/spoken episode; AutoMix uses this instead of the tab.
+    bool is_podcast = false;
 };
 
 // Lyrics for one track. `ok` is false when the fetch failed (backend /

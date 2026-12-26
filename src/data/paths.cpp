@@ -6,6 +6,7 @@
 #include <vector>
 
 #ifndef P100_WINDOWS
+#include <sys/stat.h>
 #include <unistd.h>
 #else
 #include <windows.h>
@@ -48,9 +49,9 @@ static bool is_file(const std::string &path)
 std::string p100_exe_dir()
 {
 #ifdef P100_WINDOWS
-    char buf[MAX_PATH];
-    DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
-    if (n > 0 && n < MAX_PATH)
+    char buf[32768];
+    DWORD n = GetModuleFileNameA(nullptr, buf, (DWORD)sizeof(buf));
+    if (n > 0 && n < sizeof(buf))
     {
         std::string path(buf);
         size_t slash = path.find_last_of("/\\");
@@ -116,6 +117,10 @@ bool p100_ensure_config_dir()
     }
     std::error_code ec;
     fs::create_directories(dir, ec);
+#ifndef P100_WINDOWS
+    if (!ec)
+        chmod(dir.c_str(), 0700); // keep caches/history/cookies private to this user
+#endif
     return !ec && is_dir(dir);
 }
 

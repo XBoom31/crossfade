@@ -490,8 +490,10 @@ struct Settings
     // Curves behind the applied correction, for the always-visible graph.
     RoomEqCurve room_eq_curve;
 
-    // Discord Rich Presence: application client id (empty = off). Also
-    // overridable via P100_DISCORD_CLIENT_ID.
+    // Discord Rich Presence: enabled by default with the built-in app id and
+    // overridable via P100_DISCORD_CLIENT_ID. The legacy discord_client_id
+    // field is kept only for old settings compatibility.
+    bool discord_rpc_enabled = true;
     std::string discord_client_id;
 
     // Server write-back master switch (off by default): mirror likes and
@@ -600,6 +602,7 @@ struct Settings
                room_eq_active_id == o.room_eq_active_id &&
                room_eq_auto_room == o.room_eq_auto_room &&
                room_eq_curve == o.room_eq_curve &&
+               discord_rpc_enabled == o.discord_rpc_enabled &&
                discord_client_id == o.discord_client_id &&
                server_sync == o.server_sync && playlist_pull == o.playlist_pull && party == o.party;
     }

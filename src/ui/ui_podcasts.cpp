@@ -217,6 +217,7 @@ Track episode_track(const PodcastEpisode &e, const PodcastShow &show)
     t.album = show.title;
     t.duration_sec = e.duration_sec;
     t.url = "https://www.youtube.com/watch?v=" + e.video_id;
+    t.is_podcast = true;
     return t;
 }
 

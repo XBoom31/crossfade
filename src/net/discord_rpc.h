@@ -1,10 +1,11 @@
 #pragma once
 #include <string>
 
-// Minimal Discord Rich Presence client (raw Unix-socket IPC, Linux only).
-// The worker connects to a running Discord client, pushes presence updates
-// and keeps the 15-second heartbeat; every call is non-blocking and failures
-// are silent (Discord may simply not be running).
+// Minimal Discord Rich Presence client (raw IPC: Unix socket on Linux,
+// named pipe `\\.\pipe\discord-ipc-N` on Windows). The worker connects to a
+// running Discord client, pushes presence updates and keeps the 15-second
+// heartbeat; every call is non-blocking and failures are silent (Discord may
+// simply not be running).
 
 struct DiscordPresence
 {
@@ -17,9 +18,16 @@ struct DiscordPresence
     long long end_ts = 0;
 };
 
-// Start/stop the worker. An empty client_id disables the integration
-// (Discord RPC requires an application client id from the developer portal).
+// Public Discord application id (not a secret). Ship one built-in so users
+// never have to paste an id; developers can still override with
+// P100_DISCORD_CLIENT_ID.
+inline constexpr const char *kDefaultDiscordClientId = "REPLACE_WITH_DISCORD_APP_ID";
+
+// Start/stop the worker. An empty client_id disables the integration.
 void discord_rpc_start(const std::string &client_id);
 
 // Update the presence shown while playing. Safe from any thread.
 void discord_rpc_update(const DiscordPresence &presence);
+
+// Clear the presence and stop reconnecting (the worker parks until start()).
+void discord_rpc_stop();

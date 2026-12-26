@@ -22,8 +22,8 @@ int smtc_repeat_mode(const Settings &settings)
 
 struct MprisPlayer::Impl
 {
-    Impl(AppState &state, MpvPlayer *&player, void *window)
-        : m_state(state), m_player(player), m_session(window)
+    Impl(AppState &state, std::function<MpvPlayer *()> player_provider, void *window)
+        : m_state(state), m_player_provider(std::move(player_provider)), m_session(window)
     {
         m_session.set_command_handler([this](MediaCommand command, double argument)
                                       { on_command(command, argument); });
@@ -41,7 +41,7 @@ struct MprisPlayer::Impl
             m_current.duration_sec = duration_sec;
         else if (track.duration_sec > 0)
             m_current.duration_sec = (double)track.duration_sec;
-        else if (MpvPlayer *player = m_player)
+        else if (MpvPlayer *player = active_player())
         {
             // The "start" event can fire before mpv has parsed the duration;
             // pick it up from the cached observer instead of leaving the
@@ -67,7 +67,7 @@ struct MprisPlayer::Impl
 
         std::lock_guard<std::mutex> lock(m_mutex);
         m_current.position_sec = position_sec;
-        if (MpvPlayer *player = m_player)
+        if (MpvPlayer *player = active_player())
         {
             // mpv reports the new duration shortly after a track change; the
             // value captured at the "start" event can still be the previous
@@ -101,7 +101,7 @@ private:
     // player calls are thread-safe, AppState flags are atomics.
     void on_command(MediaCommand command, double argument)
     {
-        MpvPlayer *player = m_player;
+        MpvPlayer *player = active_player();
         if (!player)
             return;
 
@@ -177,15 +177,21 @@ private:
         }
     }
 
+    MpvPlayer *active_player() const
+    {
+        return m_player_provider ? m_player_provider() : nullptr;
+    }
+
     AppState &m_state;
-    MpvPlayer *&m_player;
+    std::function<MpvPlayer *()> m_player_provider;
     WinMediaSession m_session;
     std::mutex m_mutex;
     MediaSessionState m_current;
 };
 
-MprisPlayer::MprisPlayer(AppState &state, MpvPlayer *&player, void *native_window)
-    : pImpl(std::make_unique<Impl>(state, player, native_window))
+MprisPlayer::MprisPlayer(AppState &state, std::function<MpvPlayer *()> player_provider,
+                         void *native_window)
+    : pImpl(std::make_unique<Impl>(state, std::move(player_provider), native_window))
 {
 }
 

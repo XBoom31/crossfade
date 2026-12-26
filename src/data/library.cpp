@@ -24,8 +24,16 @@ namespace
 sqlite3 *g_db = nullptr;
 bool g_ready = false;
 std::string g_error;
+std::string g_write_error;
+std::string g_recovery_note;
 std::string g_backup_dir;
 std::recursive_mutex g_mu;
+
+void remember_write_error(const char *fallback)
+{
+    g_write_error = g_error.empty() ? std::string(fallback) : g_error;
+    g_error.clear();
+}
 
 const char *kTrackCols =
     "t.video_id,t.title,t.artist,t.artist_id,t.album,t.album_id,t.track_number,"
@@ -75,11 +83,18 @@ Track read_track(sqlite3_stmt *st, int base = 0)
 
 bool begin_tx()
 {
-    return exec_locked("BEGIN IMMEDIATE");
+    if (exec_locked("BEGIN IMMEDIATE"))
+        return true;
+    remember_write_error("Could not start a library database transaction");
+    return false;
 }
 bool commit_tx()
 {
-    return exec_locked("COMMIT");
+    if (exec_locked("COMMIT"))
+        return true;
+    remember_write_error("Could not save library changes");
+    exec_locked("ROLLBACK");
+    return false;
 }
 
 bool upsert_track(const Track &t)
@@ -595,10 +610,59 @@ bool init(std::string &error)
     sqlite3_busy_timeout(g_db, 3000);
     if (!schema_setup())
     {
-        error = g_error.empty() ? "Could not create library schema" : g_error;
+        std::string schema_error = g_error.empty() ? "Could not create library schema" : g_error;
+        g_error.clear();
         sqlite3_close(g_db);
         g_db = nullptr;
-        return false;
+        // Preserve the unreadable database and start clean. Never leave a
+        // corrupt file in place where every save would keep failing silently.
+        const std::string backup =
+            path + ".corrupt-" + std::to_string((long long)std::time(nullptr));
+        std::error_code ec;
+        bool moved = false;
+        if (std::filesystem::exists(path, ec))
+        {
+            std::filesystem::rename(path, backup, ec);
+            moved = !ec;
+        }
+        if (moved)
+        {
+            // Keep the WAL sidecar next to the preserved database in case a
+            // recovery tool can replay committed transactions from it.
+            std::error_code side_ec;
+            if (std::filesystem::exists(path + "-wal", side_ec))
+                std::filesystem::rename(path + "-wal", backup + "-wal", side_ec);
+            if (std::filesystem::exists(path + "-shm", side_ec))
+                std::filesystem::rename(path + "-shm", backup + "-shm", side_ec);
+        }
+        std::filesystem::remove(path + "-wal", ec);
+        std::filesystem::remove(path + "-shm", ec);
+        if (sqlite3_open_v2(path.c_str(), &g_db,
+                            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+                            nullptr) != SQLITE_OK)
+        {
+            error = g_db ? sqlite3_errmsg(g_db) : "Could not reopen library database";
+            if (g_db)
+            {
+                sqlite3_close(g_db);
+                g_db = nullptr;
+            }
+            return false;
+        }
+        sqlite3_busy_timeout(g_db, 3000);
+        if (!schema_setup())
+        {
+            error = g_error.empty() ? schema_error : g_error;
+            sqlite3_close(g_db);
+            g_db = nullptr;
+            return false;
+        }
+        if (moved)
+            g_recovery_note = "library.db was unreadable (" + schema_error +
+                              "); moved to " + backup + " and started a fresh library.";
+        else
+            g_recovery_note = "library.db was unreadable (" + schema_error +
+                              ") and could not be backed up; started a fresh library.";
     }
 
     bool imported = false;
@@ -628,6 +692,22 @@ bool init(std::string &error)
     // opened this session. Audio files themselves stay in audio_cache/.
     save_downloads(get_cached_tracks());
     return true;
+}
+
+std::string take_write_error()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mu);
+    std::string out;
+    out.swap(g_write_error);
+    return out;
+}
+
+std::string take_recovery_note()
+{
+    std::lock_guard<std::recursive_mutex> lock(g_mu);
+    std::string out;
+    out.swap(g_recovery_note);
+    return out;
 }
 
 bool available()
@@ -809,35 +889,49 @@ void save_playlist(const std::string &name, const std::vector<Track> &tracks)
     if (!g_db || name.empty() || !begin_tx())
         return;
     sqlite3_int64 id = -1;
-    if (ensure_playlist_row(name, id))
+    bool ok = ensure_playlist_row(name, id);
+    if (ok)
     {
         sqlite3_stmt *del = nullptr;
         if (sqlite3_prepare_v2(g_db, "DELETE FROM playlist_items WHERE playlist_id=?", -1, &del,
                                nullptr) == SQLITE_OK)
         {
             sqlite3_bind_int64(del, 1, id);
-            sqlite3_step(del);
+            ok = sqlite3_step(del) == SQLITE_DONE;
             sqlite3_finalize(del);
         }
-        for (size_t i = 0; i < tracks.size(); ++i)
+        else
+            ok = false;
+        for (size_t i = 0; ok && i < tracks.size(); ++i)
         {
             if (!upsert_track(tracks[i]))
-                continue;
+            {
+                ok = false;
+                break;
+            }
             sqlite3_stmt *st = nullptr;
             if (sqlite3_prepare_v2(g_db,
                                    "INSERT INTO playlist_items(playlist_id,position,video_id)"
                                    " VALUES(?,?,?)",
-                                   -1, &st, nullptr) == SQLITE_OK)
+                                   -1, &st, nullptr) != SQLITE_OK)
             {
-                sqlite3_bind_int64(st, 1, id);
-                sqlite3_bind_int(st, 2, (int)i);
-                sqlite3_bind_text(st, 3, tracks[i].id.c_str(), -1, SQLITE_TRANSIENT);
-                sqlite3_step(st);
-                sqlite3_finalize(st);
+                ok = false;
+                break;
             }
+            sqlite3_bind_int64(st, 1, id);
+            sqlite3_bind_int(st, 2, (int)i);
+            sqlite3_bind_text(st, 3, tracks[i].id.c_str(), -1, SQLITE_TRANSIENT);
+            ok = sqlite3_step(st) == SQLITE_DONE;
+            sqlite3_finalize(st);
         }
     }
-    commit_tx();
+    if (ok)
+        commit_tx();
+    else
+    {
+        exec_locked("ROLLBACK");
+        remember_write_error("Could not save playlist");
+    }
 }
 
 std::vector<Track> load_playlist_tracks(const std::string &name)

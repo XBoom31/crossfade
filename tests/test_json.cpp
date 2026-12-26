@@ -57,6 +57,21 @@ int main()
     }
 
     {
+        // Braces inside a preceding string must not select the wrong object.
+        const std::string json =
+            "[{\"title\":\"Song { with brace\",\"videoId\":\"v1\",\"album\":\"Alb\"},"
+            "{\"title\":\"Another } brace\",\"videoId\":\"v2\",\"album\":\"Alb2\"}]";
+        auto tracks = parse_track_array(json);
+        check(tracks.size() == 2, "brace-in-string array count");
+        check(tracks.size() == 2 && tracks[0].id == "v1" &&
+                  tracks[0].title == "Song { with brace" && tracks[0].album == "Alb",
+              "brace-in-string keeps owning object");
+        check(tracks.size() == 2 && tracks[1].id == "v2" &&
+                  tracks[1].title == "Another } brace" && tracks[1].album == "Alb2",
+              "closing brace in string does not cut object");
+    }
+
+    {
         auto tracks = parse_track_array("[{\"id\":\"a\",\"title\":\"A\"");
         check(tracks.size() <= 1, "truncated array does not crash");
     }
