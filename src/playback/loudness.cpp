@@ -415,8 +415,11 @@ bool measure_file(const std::string &audio_path, Measurement &out, std::string *
         args.push_back("-rw_timeout");
         args.push_back("15000000");
     }
+    // Do not pass framelog=quiet: older ffmpeg (4.4, Ubuntu 22.04 CI) only
+    // accepts info/verbose there and exits with an option error. The bounded
+    // tail capture keeps the trailing summary regardless of frame logs.
     args.insert(args.end(), {"-i", audio_path, "-map", "0:a:0", "-vn", "-af",
-                             "ebur128=peak=true:framelog=quiet", "-f", "null", "-"});
+                             "ebur128=peak=true", "-f", "null", "-"});
     std::string output;
     const int rc = run_capture_argv(args, output);
     if (rc != 0)

@@ -187,8 +187,9 @@ int main()
         write_test_wav(wav);
         loudness::Measurement m;
         std::string err;
-        check(loudness::measure_file(wav.string(), m, &err),
-              ("ffmpeg ebur128 measurement: " + err).c_str());
+        const bool measured = loudness::measure_file(wav.string(), m, &err);
+        const std::string measured_msg = "ffmpeg ebur128 measurement: " + err;
+        check(measured, measured_msg.c_str());
         check(m.ok && std::isfinite(m.integrated_lufs) && m.integrated_lufs < 0.0 &&
                   std::isfinite(m.true_peak_db) && m.true_peak_db < 0.0 &&
                   m.audio_bytes == (long long)fs::file_size(wav),
