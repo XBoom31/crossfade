@@ -840,9 +840,21 @@ void draw_sidebar(AppState &state)
     const bool side_pointer_away = !side_mouse_in && side_now - s_side_last_mouse_inside > 0.6;
     const bool side_popup_open =
         ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    bool side_key_down = false;
+    for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
+    {
+        if (ImGui::IsKeyDown((ImGuiKey)k))
+        {
+            side_key_down = true;
+            break;
+        }
+    }
+    static double s_side_last_key = -100.0;
+    if (side_key_down)
+        s_side_last_key = side_now;
     const bool side_io_busy =
-        side_io.NavActive || ImGui::IsAnyItemActive() ||
-        ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
+        side_key_down || (side_now - s_side_last_key) < 0.35 ||
+        ImGui::IsAnyItemActive() || ImGui::IsMouseDown(ImGuiMouseButton_Left) ||
         ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
         ImGui::IsMouseDown(ImGuiMouseButton_Middle);
     const bool side_kbd_busy =
@@ -914,7 +926,7 @@ void draw_sidebar(AppState &state)
     bool side_cache_matches = false;
     if (g_side_cache.valid && g_side_cache.tex && g_side_cache.fb_w == side_fb_w &&
         g_side_cache.fb_h == side_fb_h && g_side_cache.scale_x == side_fb_scale_x &&
-        g_side_cache.scale_y == side_fb_scale_y && !side_io.NavActive &&
+        g_side_cache.scale_y == side_fb_scale_y &&
         g_side_cache.data_sig == side_data_sig &&
         g_side_cache.pos.x == l.sidebar_pos.x && g_side_cache.pos.y == l.sidebar_pos.y &&
         g_side_cache.size.x == l.sidebar_size.x && g_side_cache.size.y == l.sidebar_size.y &&
