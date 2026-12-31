@@ -709,6 +709,20 @@ static JsRuntime find_js_runtime()
     return cached;
 }
 
+static bool is_valid_video_id(const std::string &id)
+{
+    if (id.size() != 11)
+        return false;
+    for (unsigned char c : id)
+    {
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 static std::string shell_quote(const std::string &value)
 {
 #ifdef P100_WINDOWS
@@ -2788,7 +2802,7 @@ static std::string cookie_arg()
         if (atomic_file::replace_private_text(exported, out.str()))
             return " --cookies " + shell_quote(exported);
     }
-    return " --cookies-from-browser " + g_ytdl_browser;
+    return " --cookies-from-browser " + shell_quote(g_ytdl_browser);
 }
 
 // The runtime path comes from find_js_runtime() above; pass it explicitly so
@@ -2875,12 +2889,14 @@ static void log_download_failure(const std::string &video_id, const char *attemp
 static Track fetch_track_metadata(const std::string &video_id)
 {
     Track t;
+    if (!is_valid_video_id(video_id))
+        return t;
     t.id = video_id;
     t.url = "https://www.youtube.com/watch?v=" + video_id;
 
     const std::string base =
         shell_quote(ytdlp_bin()) + " -j --skip-download" + js_runtime_arg();
-    const std::string url = "https://www.youtube.com/watch?v=" + video_id;
+    const std::string url = shell_quote("https://www.youtube.com/watch?v=" + video_id);
     const std::string attempts[] = {
         base + cookie_arg() + " " + url,
         base + " " + url,
@@ -4635,6 +4651,8 @@ static std::string native_download_audio(const std::string &video_id,
 {
     if (!native_backend_enabled() || !native::http_available())
         return "";
+    if (!is_valid_video_id(video_id))
+        return "";
     const native::StreamResult stream = native::resolve_audio(video_id);
     if (!stream.ok || stream.url.empty())
         return "";
@@ -4683,6 +4701,8 @@ std::string get_cached_audio_path(const std::string &video_id)
     // it would try https://www.youtube.com/watch?v=local:... and spam errors.
     if (is_local_media_id(video_id))
         return "";
+    if (!is_valid_video_id(video_id))
+        return "";
     std::string dir = cache_dir() + "/audio_cache";
     if (!ensure_dir(dir))
         return "";
@@ -4695,7 +4715,7 @@ std::string get_cached_audio_path(const std::string &video_id)
         !native_path.empty())
         return native_path;
 
-    const std::string url = "https://www.youtube.com/watch?v=" + video_id;
+    const std::string url = shell_quote("https://www.youtube.com/watch?v=" + video_id);
     const std::string output =
         " -o " + shell_quote(dir + "/" + video_id + ".%(ext)s") + " ";
     const std::string base = shell_quote(ytdlp_bin()) +
@@ -5941,7 +5961,7 @@ static std::string video_cache_dir()
 
 std::string find_cached_video_path(const std::string &video_id)
 {
-    if (video_id.empty() || is_local_media_id(video_id))
+    if (!is_valid_video_id(video_id))
         return "";
     std::string dir = video_cache_dir();
     if (dir.empty())
@@ -5958,7 +5978,7 @@ std::string find_cached_video_path(const std::string &video_id)
 
 std::string get_cached_video_path(const std::string &video_id, int max_height)
 {
-    if (video_id.empty() || is_local_media_id(video_id))
+    if (!is_valid_video_id(video_id))
         return "";
     std::string cached = find_cached_video_path(video_id);
     if (!cached.empty())
@@ -5972,7 +5992,7 @@ std::string get_cached_video_path(const std::string &video_id, int max_height)
     const std::string format =
         "bv*[vcodec^=avc1][height<=" + hs + "]+ba/"
         "bv*[height<=" + hs + "]+ba/b[height<=" + hs + "]";
-    const std::string url = "https://www.youtube.com/watch?v=" + video_id;
+    const std::string url = shell_quote("https://www.youtube.com/watch?v=" + video_id);
     const std::string output =
         " -o " + shell_quote(dir + "/" + video_id + ".%(ext)s") + " ";
     const std::string base = shell_quote(ytdlp_bin()) + " -f " +

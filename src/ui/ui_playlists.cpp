@@ -32,6 +32,7 @@
 #ifdef P100_WINDOWS
 #include "win_process.h"
 #else
+#include <cerrno>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -237,14 +238,17 @@ static void start_spotify_login(AppState &state)
         const pid_t pid = fork();
         if (pid == 0)
         {
-            execlp("python3", "python3", script.c_str(), "--spotify", (char *)nullptr);
+            const char *argv[] = {"python3", script.c_str(), "--spotify", nullptr};
+            execvp("python3", const_cast<char *const *>(argv));
             _exit(127);
         }
-        if (pid > 0)
+        else if (pid > 0)
         {
             int status = 0;
-            if (waitpid(pid, &status, 0) == pid && WIFEXITED(status))
-                rc = WEXITSTATUS(status);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+            {
+            }
+            rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
         }
         finish_spotify_login(*sp, rc);
     });
