@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(crossfade VERSION 0.8.5 LANGUAGES C CXX)
+project(crossfade VERSION 0.8.6 LANGUAGES C CXX)
 
 # Public Discord application id for Rich Presence. Defaults to the built-in
 # crossfade app; set empty to disable it, or pass
@@ -303,6 +303,7 @@ set(SOURCES
     src/playback/crossfade.cpp
     src/playback/session.cpp
     src/playback/mpvplayer.cpp
+    src/playback/mpv_dyn.cpp
     src/playback/video_surface.cpp
     src/playback/local_audio.cpp
     src/playback/loudness.cpp
@@ -470,7 +471,9 @@ else()
         imgui
         crossfade_native
         crossfade_align_core
-        ${MPV_LIBRARIES}
+        # libmpv is resolved at runtime (src/playback/mpv_dyn.cpp) so the
+        # release binary does not hard-require one distro soname.
+        ${CMAKE_DL_LIBS}
         ${NOTIFY_LIBRARIES}
         ${GLIB_LIBRARIES}
         Threads::Threads
@@ -488,10 +491,16 @@ if(WIN32 AND (CROSSFADE_ONNX_RUNTIME_FILES OR CROSSFADE_WIN_RUNTIME_FILES))
 elseif(CROSSFADE_HAVE_ONNX_SYNC AND CROSSFADE_ONNX_RUNTIME_FILES)
     install(FILES ${CROSSFADE_ONNX_RUNTIME_FILES} DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
-if(UNIX AND CROSSFADE_HAVE_ONNX_SYNC)
+if(UNIX)
+    # The first entry serves fresh installs/AppImage where runtime libraries
+    # sit next to the binaries. The other two are fallbacks for installs
+    # upgraded by the older 0.7.8 updater, which copied py/cf_backend (but
+    # not new binaries beside crossfade) into the prefix.
+    set(CROSSFADE_UNIX_RPATH
+        "$ORIGIN;$ORIGIN/../share/crossfade/py/cf_backend/runtime;$ORIGIN/py/cf_backend/runtime")
     set_target_properties(crossfade crossfade-align PROPERTIES
-        INSTALL_RPATH "$ORIGIN"
-        BUILD_RPATH "$ORIGIN")
+        INSTALL_RPATH "${CROSSFADE_UNIX_RPATH}"
+        BUILD_RPATH "${CROSSFADE_UNIX_RPATH}")
 endif()
 install(FILES
     p100-backend.py
@@ -725,7 +734,8 @@ if(CROSSFADE_BUILD_TESTS)
 
     # Headless dual-libmpv (ao=null) crossfade/AutoMix integration test.
     add_executable(test_dual_mpv tests/test_dual_mpv.cpp
-        src/playback/mpvplayer.cpp src/playback/crossfade.cpp
+        src/playback/mpvplayer.cpp src/playback/mpv_dyn.cpp
+        src/playback/crossfade.cpp
         src/core/tunables.cpp src/core/json_value.cpp
         src/net/sha256.cpp src/data/paths.cpp)
     p100_test(test_dual_mpv)
@@ -738,7 +748,7 @@ if(CROSSFADE_BUILD_TESTS)
                 CROSSFADE_TEST_FFMPEG="${_MINGW_COMPILER_DIR}/ffmpeg.exe")
         endif()
     else()
-        target_link_libraries(test_dual_mpv ${MPV_LIBRARIES})
+        target_link_libraries(test_dual_mpv ${CMAKE_DL_LIBS})
     endif()
     crossfade_copy_onnx_runtime(test_dual_mpv)
     if(WIN32 AND EXISTS "${_MINGW_COMPILER_DIR}/libmpv-2.dll")

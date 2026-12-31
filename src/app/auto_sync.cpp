@@ -404,6 +404,8 @@ std::string helper_path()
         dir + "/" + exe,
         dir + "/../" + exe,
         dir + "/../../" + exe,
+        p100_share_dir() + "/py/cf_backend/runtime/" + exe,
+        dir + "/py/cf_backend/runtime/" + exe,
         "crossfade-align" + suffix,
     };
     std::error_code ec;

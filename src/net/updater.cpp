@@ -45,6 +45,7 @@ std::mutex g_mu;
 Status g_status;
 std::string g_notified;       // version whose "available" toast was shown
 std::string g_staged_version; // from update-staging/state.json
+std::string g_incompatible;   // newest release rejected for missing runtime libs
 void (*g_wake)() = nullptr;
 void (*g_request_quit)() = nullptr;
 bool g_auto_check = true;
@@ -183,6 +184,7 @@ void persist_check_state()
         json += ",\"last_checked\":" + std::to_string(g_status.last_checked);
         json += ",\"latest\":\"" + jsonutil::escape(g_status.latest) + "\"";
         json += ",\"notified\":\"" + jsonutil::escape(g_notified) + "\"";
+        json += ",\"incompatible\":\"" + jsonutil::escape(g_incompatible) + "\"";
         json += "}";
     }
     std::lock_guard<std::mutex> file_lock(g_file_mu);
@@ -210,6 +212,7 @@ void load_check_state()
     g_status.last_checked = (long long)jsonutil::get_double(json, "last_checked", 0.0);
     g_status.latest = jsonutil::get_string(json, "latest");
     g_notified = jsonutil::get_string(json, "notified");
+    g_incompatible = jsonutil::get_string(json, "incompatible");
 }
 
 State resting_state_locked()
@@ -294,6 +297,9 @@ bool fetch_version(std::string &out)
 #endif
 }
 
+void do_download();
+void start_auto_download();
+
 void do_check()
 {
     std::string body;
@@ -323,6 +329,7 @@ void do_check()
     }
 
     void (*wake)() = nullptr;
+    bool auto_stage = false;
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_shutting_down)
@@ -332,11 +339,17 @@ void do_check()
         g_status.message = message;
         if (parsed)
             g_status.latest = latest;
+        if (parsed && !g_incompatible.empty() && latest != g_incompatible)
+            g_incompatible.clear();
+        auto_stage = state == State::Available && g_auto_check && g_status.can_self_update &&
+                     g_status.latest != g_incompatible;
         wake = g_wake;
     }
     persist_check_state();
     if (wake)
         wake();
+    if (auto_stage)
+        start_auto_download();
 }
 
 void fail_download(const std::string &message)
@@ -415,6 +428,17 @@ void do_download()
             fail_download(err);
             return;
         }
+        const std::string extracted = dir + "/extracted/crossfade-" + version + "-linux-x64/crossfade";
+        if (!update_apply::check_runtime_dependencies(extracted, err))
+        {
+            {
+                std::lock_guard<std::mutex> lock(g_mu);
+                g_incompatible = version;
+            }
+            persist_check_state();
+            fail_download(err);
+            return;
+        }
         std::error_code remove_ec;
         std::filesystem::remove(file, remove_ec);
     }
@@ -445,6 +469,38 @@ void do_download()
     }
     if (wake)
         wake();
+}
+
+// Automatic update checks on Linux should not stop at a toast: download,
+// verify and stage the release in the background, then let the normal startup
+// apply (or the sticky "Restart & update" toast) install it. Failures keep
+// the existing Failed state / hourly retry logic.
+void start_auto_download()
+{
+#ifdef P100_WINDOWS
+    // Windows updates run through the one-click installer (start_update), not
+    // the in-process downloader.
+    return;
+#else
+    void (*wake)() = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        if (g_shutting_down || !g_auto_check || !g_status.can_self_update)
+            return;
+        if (g_status.state != State::Available)
+            return;
+        if (g_status.latest.empty() || g_status.latest == g_incompatible ||
+            !version_compare::newer(g_status.latest, current_version()))
+            return;
+        g_status.state = State::Downloading;
+        g_status.message.clear();
+        g_download_failed = false;
+        wake = g_wake;
+    }
+    if (wake)
+        wake();
+    tasks::spawn("update-download", []() { do_download(); });
+#endif
 }
 
 void open_release_action() { open_release_page(); }
@@ -503,7 +559,13 @@ void relaunch(const update_apply::Target &target, int argc, char **argv)
     args.reserve((size_t)(argc > 0 ? argc : 1));
     args.push_back(const_cast<char *>(exe.c_str()));
     for (int i = 1; i < argc; ++i)
+    {
+        // A resident instance started with --warm stays hidden; after an
+        // update relaunch show the fresh window instead.
+        if (argv[i] && std::string(argv[i]) == "--warm")
+            continue;
         args.push_back(argv[i]);
+    }
     args.push_back(nullptr);
     execv(exe.c_str(), args.data());
     std::string message = "The new version was installed but could not be started (" + exe + ").";
@@ -629,16 +691,26 @@ void init(void (*wake)(), void (*request_quit)(), bool auto_check)
 
     long long last_checked = 0;
     State state = State::Idle;
+    bool can_self_update = false;
+    bool incompatible = false;
     {
         std::lock_guard<std::mutex> lock(g_mu);
         last_checked = g_status.last_checked;
         state = g_status.state;
+        can_self_update = g_status.can_self_update;
+        incompatible = !g_status.latest.empty() && g_status.latest == g_incompatible;
     }
     const long long now = update_apply::now_epoch();
     const long long interval = state == State::Failed ? kRetryIntervalSec : kCheckIntervalSec;
-    if (state != State::Ready &&
-        (last_checked <= 0 || now < last_checked || now - last_checked >= interval))
+    const bool check_due =
+        state != State::Ready &&
+        (last_checked <= 0 || now < last_checked || now - last_checked >= interval);
+    if (check_due)
         check_async(false);
+    else if (state == State::Available && can_self_update && !incompatible)
+        // A previous session already found this release (or we just restored
+        // the cached check result): fetch it without waiting for a click.
+        start_auto_download();
 }
 
 void shutdown()
@@ -681,7 +753,13 @@ void set_auto_check(bool enabled)
         g_auto_check = enabled;
     }
     if (enabled)
-        check_async(true);
+    {
+        const Status s = status();
+        if (s.state == State::Available && s.can_self_update)
+            start_auto_download();
+        else
+            check_async(true);
+    }
 }
 
 Status status()

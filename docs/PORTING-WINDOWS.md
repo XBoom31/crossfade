@@ -121,10 +121,15 @@ The installer verifies the ZIP hash, closes the running app, replaces the app
 and restarts it without prompting in silent mode; an interactive fresh install
 still asks about auto-start and restarting.
 
-On Linux the same check now drives a self-updater for writable, user-owned
-installs (AppImage, release tarball, `./install.sh` prefix): it downloads the
-matching asset, verifies the release `SHA256SUMS`, stages it, and applies it
-during shutdown or on the next launch before SDL starts. Package-managed
+On Linux the same check drives a self-updater for writable, user-owned
+installs (AppImage, release tarball, `./install.sh` prefix): when automatic
+checks are enabled it downloads the matching asset, verifies the release
+`SHA256SUMS`, stages it, and applies it during a restart or on the next launch
+before SDL starts (a hidden warm-start instance relaunches to apply it when
+shown). Before replacing files it checks the new binary's shared libraries
+(`ldd`), so an update linked against an unavailable soname is rejected and
+leaves the current version intact. Linux builds load libmpv at runtime so the
+same binary works with both `libmpv.so.1` and `libmpv.so.2`. Package-managed
 installs (`/usr`, `/usr/local`, deb/rpm/Arch/Gentoo) are never rewritten; the
 action opens the release page instead. Safe mode skips automatic checks and
 startup applies.

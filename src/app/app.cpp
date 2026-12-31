@@ -2323,6 +2323,19 @@ int app_run(int argc, char **argv)
             if (warm_cmd == 4)
                 break; // quit
             const bool want_show = warm_cmd == 1 || (warm_cmd == 3 && g_window_hidden);
+            // A normal launch (Show) of a hidden resident instance is also a
+            // natural moment to finish a downloaded update: clean quit, apply
+            // at shutdown, then relaunch the new build visibly.
+            if (warm_cmd == 1 && g_window_hidden && !g_state.settings.safe_mode &&
+                !diagnostics::safe_mode_requested())
+            {
+                const updater::Status us = updater::status();
+                if (us.staged && us.state == updater::State::Ready)
+                {
+                    updater::restart_and_update();
+                    continue;
+                }
+            }
             if (want_show)
                 show_window();
             else

@@ -1,5 +1,5 @@
 #pragma once
-#include <mpv/client.h>
+#include "mpv_dyn.h"
 #include <memory>
 #include <string>
 #include <functional>

@@ -6,6 +6,12 @@ APPDIR="${APPDIR:-$(dirname "$(readlink -f "$0")")/..}"
 # libjack.so.0, which libmpv loads at runtime) live next to the AppImage
 # payload. Put them ahead of the host loader path.
 export LD_LIBRARY_PATH="$APPDIR/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+for _mpv in "$APPDIR"/usr/lib/libmpv.so*; do
+    if [ -f "$_mpv" ]; then
+        export P100_MPV_LIB="$_mpv"
+        break
+    fi
+done
 VENV="${HOME}/.local/share/crossfade/venv"
 REQ="$APPDIR/usr/share/crossfade/requirements.txt"
 RUNTIME="${HOME}/.local/share/crossfade/runtime"

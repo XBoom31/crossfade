@@ -25,12 +25,16 @@ minimal reproduction if possible.
   the per-user profile ACL) and is not logged.
 - `library.db`, playlists, history and caches can reveal listening habits.
   Export/import archives contain them.
-- The app sends no telemetry. The optional update check fetches the release's
-  `version.txt` from GitHub at most once a day. On Linux, a self-update happens
-  only after the user clicks **Update now**: it downloads the release asset and
-  `SHA256SUMS`, verifies the SHA-256, and replaces only the app's own files.
-  The Windows installer verifies `crossfade-windows.zip` against the release
-  `SHA256SUMS` before unpacking. Checksums detect corrupted or truncated
+- The app sends no telemetry. When automatic updates are enabled, the optional
+  update check fetches the release's `version.txt` from GitHub at most once a
+  day. On Linux, self-updatable installs then download the matching release
+  asset and `SHA256SUMS` in the background, verify the SHA-256, and stage the
+  update for the next restart or launch; only the app's own files are replaced.
+  Before applying, the updater verifies that the new binary's shared libraries
+  are available on this system. Safe mode and low-power mode pause automatic
+  checks and downloads, and the Update now action remains available for manual
+  checks. The Windows installer verifies `crossfade-windows.zip` against the
+  release `SHA256SUMS` before unpacking. Checksums detect corrupted or truncated
   downloads; they are not a signature and do not protect against a compromised
   upstream release. Package-managed installs are never modified in place.
 - Diagnostics bundles redact the config directory and common home/temp path

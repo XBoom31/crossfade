@@ -42,6 +42,11 @@ bool verify(const std::string &file, const std::string &sums_path,
 bool extract(const std::string &archive, const std::string &dest_dir,
              const std::string &version, std::string &err);
 
+// True when the extracted release binary's shared-library dependencies are
+// available on this machine. Prevents replacing a working install with a
+// binary that cannot start (e.g. a release linked to a newer libmpv soname).
+bool check_runtime_dependencies(const std::string &exe, std::string &err);
+
 // Apply an already-downloaded/verified stage. For tarballs `stage_dir` holds
 // `extracted/crossfade-<version>-linux-x64/`; for AppImages it holds the
 // image itself. Runs after the app has released its files (startup or

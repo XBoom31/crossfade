@@ -2,6 +2,23 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.8.6 - 2027-01-01
+
+### Fixes
+
+- **Linux self-updates now install reliably across distributions.** Automatic
+  checks download, verify and stage the release in the background; a hidden
+  warm-start instance applies a staged update on its next launch, and Linux
+  binaries load libmpv at runtime (`libmpv.so.1` or `libmpv.so.2`) instead of
+  hard-requiring one distro soname. The updater also checks the new binary's
+  shared-library dependencies before replacing anything, so an incompatible
+  release cannot leave the app unable to start, and upgrades from 0.7.x carry
+  the ONNX runtime and `crossfade-align` into a fallback runtime directory.
+- **Linux Qt WebEngine sign-in captures cookies again.** The Qt helper now
+  watches the cookie store of the profile the view actually uses instead of an
+  unused separate profile, so a successful sign-in is no longer reported as
+  cancelled.
+
 ## 0.8.5 - 2026-12-31
 
 ### New

@@ -4838,10 +4838,12 @@ void draw_settings_panel(AppState &state)
         settings_gap();
         if (settings_toggle_row("##check_updates", "Check for updates automatically",
                                 &state.settings.check_for_updates,
-                                "Once a day, fetch the release's version.txt and show a "
-                                "toast when something newer exists. Manual checks still work "
-                                "when this is off. Safe mode pauses automatic checks and "
-                                "staged updates for that launch."))
+                                "Once a day, fetch the release's version.txt. On Linux, "
+                                "self-updatable installs download and verify the release in "
+                                "the background and offer a restart (or apply it on the next "
+                                "launch). Manual checks still work when this is off. Safe mode "
+                                "pauses automatic checks, downloads and staged updates for "
+                                "that launch."))
         {
             save = true;
             updater::set_auto_check(state.settings.check_for_updates);
@@ -4884,8 +4886,9 @@ void draw_settings_panel(AppState &state)
 
         settings_gap();
         if (us.can_self_update)
-            settings_help("Updates download the matching release asset, verify its SHA-256, "
-                          "and replace only crossfade's own files. Your settings, library, "
+            settings_help("Updates download automatically in the background, verify the "
+                          "release's SHA-256, and install on restart or the next launch. Only "
+                          "crossfade's own files are replaced; your settings, library, "
                           "downloads and listening history stay put.");
         else if (us.package_managed)
             settings_help("This copy is managed by your package manager. crossfade never "

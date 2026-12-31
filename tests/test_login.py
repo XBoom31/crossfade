@@ -640,6 +640,182 @@ def test_verify_auth_file(failures):
             sys.modules["ytmusicapi"] = old_mod
 
 
+def test_qt_profile_cookie_store(failures):
+    """Qt login must watch the view's profile, not a fresh unused profile."""
+    import importlib.util
+    import types
+
+    helper = os.path.join(ROOT, "scripts", "crossfade-login-helper.py")
+    spec = importlib.util.spec_from_file_location("crossfade_login_helper_qt", helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class Signal:
+        def __init__(self):
+            self.slots = []
+
+        def connect(self, slot):
+            self.slots.append(slot)
+
+        def emit(self, *args):
+            for slot in list(self.slots):
+                slot(*args)
+
+    class Store:
+        def __init__(self):
+            self.cookieAdded = Signal()
+            self.loaded = False
+
+        def loadAllCookies(self):
+            self.loaded = True
+
+    class Profile:
+        _default = None
+        instances = []
+
+        def __init__(self, *args):
+            self.store = Store()
+            self.ua = None
+            Profile.instances.append(self)
+
+        @classmethod
+        def defaultProfile(cls):
+            if cls._default is None:
+                cls._default = cls()
+            return cls._default
+
+        def cookieStore(self):
+            return self.store
+
+        def setHttpUserAgent(self, ua):
+            self.ua = ua
+
+    class Cookie:
+        def __init__(self, name, value, domain):
+            self._name, self._value, self._domain = name, value, domain
+
+        def name(self):
+            return self._name
+
+        def value(self):
+            return self._value
+
+        def domain(self):
+            return self._domain
+
+    default_profile = Profile.defaultProfile()
+    timers = []
+
+    class Timer:
+        def __init__(self):
+            self.timeout = Signal()
+            self.single = False
+
+        def setSingleShot(self, flag):
+            self.single = bool(flag)
+
+        def start(self, ms):
+            timers.append(self)
+
+    class Page:
+        def profile(self):
+            return default_profile
+
+    class View:
+        def __init__(self):
+            self._page = Page()
+            self.url = None
+            self.shown = False
+
+        def page(self):
+            return self._page
+
+        def setWindowTitle(self, title):
+            pass
+
+        def resize(self, w, h):
+            pass
+
+        def setUrl(self, url):
+            self.url = url
+
+        def show(self):
+            self.shown = True
+
+    class Application:
+        @classmethod
+        def instance(cls):
+            return None
+
+        def __init__(self, args=None):
+            pass
+
+        def exec(self):
+            default_profile.store.cookieAdded.emit(
+                Cookie("__Secure-3PAPISID", "p", ".youtube.com"))
+            default_profile.store.cookieAdded.emit(
+                Cookie("SAPISID", "s", ".youtube.com"))
+            for timer in list(timers):
+                if not timer.single:
+                    timer.timeout.emit()
+            return 0
+
+        exec_ = exec
+
+        def quit(self):
+            pass
+
+    class Url:
+        def __init__(self, value):
+            self.value = value
+
+    core = types.ModuleType("PyQt6.QtCore")
+    core.QUrl, core.QTimer = Url, Timer
+    widgets = types.ModuleType("PyQt6.QtWidgets")
+    widgets.QApplication = Application
+    wew = types.ModuleType("PyQt6.QtWebEngineWidgets")
+    wew.QWebEngineView, wew.QWebEngineProfile = View, Profile
+    wec = types.ModuleType("PyQt6.QtWebEngineCore")
+    wec.QWebEngineProfile = Profile
+    pkg = types.ModuleType("PyQt6")
+    pkg.__path__ = []
+    mods = {
+        "PyQt6": pkg,
+        "PyQt6.QtCore": core,
+        "PyQt6.QtWidgets": widgets,
+        "PyQt6.QtWebEngineWidgets": wew,
+        "PyQt6.QtWebEngineCore": wec,
+    }
+    old = {name: sys.modules.get(name) for name in mods}
+    old_binding = module._qt_binding
+    sys.modules.update(mods)
+    module._qt_binding = lambda: "PyQt6"
+    out = os.path.join(tempfile.mkdtemp(prefix="crossfade-qt-test-"),
+                       "login-cookies.json")
+    try:
+        rc, detail = module.run_qt(out)
+        check(rc == module.EXIT_OK, f"Qt sign-in completes ({rc}: {detail})",
+              failures)
+        check(default_profile.store.loaded,
+              "loads cookies from the view's profile", failures)
+        check(len(Profile.instances) == 1,
+              "does not create an unused extra profile", failures)
+        try:
+            with open(out, encoding="utf-8") as f:
+                saved = json.load(f)
+            check(saved.get("__Secure-3PAPISID") == "p",
+                  "saves cookies from the view's profile", failures)
+        except Exception as e:
+            check(False, f"Qt cookies were written ({e})", failures)
+    finally:
+        module._qt_binding = old_binding
+        for name, value in old.items():
+            if value is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = value
+
+
 def main():
     failures = []
     test_clean_headers(failures)
@@ -658,6 +834,7 @@ def main():
     test_auth_readonly(failures)
     test_cookie_host_preference(failures)
     test_verify_auth_file(failures)
+    test_qt_profile_cookie_store(failures)
     if not failures:
         print("login: all checks passed")
     return 0 if not failures else 1

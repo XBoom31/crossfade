@@ -339,8 +339,9 @@ struct Settings
     // checks and optional background integrations.
     bool safe_mode = false;
     // Check GitHub for a newer release once a day. The check fetches the
-    // release's tiny version.txt; Linux self-updates additionally download a
-    // verified release asset only when the user asks. No telemetry.
+    // release's tiny version.txt; on Linux self-updatable installs the
+    // verified release asset is downloaded and staged automatically (restart
+    // or the next launch installs it). No telemetry.
     bool check_for_updates = true;
     // Low power mode: cap the render cadence, disable motion, and skip
     // speculative stream warming / background downloads. Playback itself is

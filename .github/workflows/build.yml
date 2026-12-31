@@ -141,6 +141,13 @@ jobs:
             echo "::error::build requires $MAX, newer than $FLOOR — release artifacts will not run on older distros"
             exit 1
           fi
+          # libmpv is loaded at runtime so one tarball works with both
+          # libmpv.so.1 (Ubuntu 22.04) and libmpv.so.2 (Debian 13+). Keep it
+          # out of the binary's hard NEEDED list.
+          if readelf -d build/crossfade | grep -q 'NEEDED.*libmpv'; then
+            echo "::error::build/crossfade hard-links libmpv instead of dlopen'ing it"
+            exit 1
+          fi
       - name: Upload PR binary
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
@@ -164,7 +171,19 @@ jobs:
           cp -r scripts "dist/${PKG}/"
           cp p100-backend.py p100-backend-oauth.py requirements.txt "dist/${PKG}/"
           cp -r py "dist/${PKG}/"
+          # Older (<=0.7.8) Prefix updaters only copy py/cf_backend from the
+          # archive. Keep the ONNX runtime + aligner there too so an in-app
+          # upgrade from 0.7.8 still starts and Auto-Sync works; direct
+          # installs use the copies next to the binaries as usual.
+          mkdir -p "dist/${PKG}/py/cf_backend/runtime"
+          cp build/crossfade-align "dist/${PKG}/py/cf_backend/runtime/"
+          cp -L build/libonnxruntime.so.1 "dist/${PKG}/py/cf_backend/runtime/" 2>/dev/null || \
+            cp -L build/libonnxruntime.so* "dist/${PKG}/py/cf_backend/runtime/" 2>/dev/null || true
           cp -r assets/fonts "dist/${PKG}/assets-fonts"
+          mkdir -p "dist/${PKG}/assets"
+          cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png \
+             assets/crossfade-logo-dark-860.png assets/crossfade-logo-light-860.png \
+             "dist/${PKG}/assets/"
           cp assets/crossfade-mark-dark-256.png assets/crossfade-mark-light-256.png \
              assets/crossfade-logo-dark-860.png assets/crossfade-logo-light-860.png \
              "dist/${PKG}/assets-fonts/"
@@ -235,12 +254,20 @@ jobs:
           mkdir -p AppDir/usr/share/icons/hicolor/256x256/apps
           rsvg-convert -w 256 -h 256 assets/crossfade.svg               -o AppDir/usr/share/icons/hicolor/256x256/apps/crossfade.png || true
           export P100_SOURCE_DIR="$PWD"
+          # libmpv is loaded via dlopen now, so linuxdeploy cannot discover it.
+          # Bundle the build host's libmpv and have the launcher pin it.
+          mkdir -p AppDir/usr/lib
+          MPV_LIB="$(ldconfig -p | awk '/libmpv\.so\./ {print $NF; exit}')"
+          if [ -n "$MPV_LIB" ]; then
+            cp -L "$MPV_LIB" AppDir/usr/lib/
+          else
+            echo "::warning::libmpv not found; AppImage will need a system libmpv"
+          fi
           # linuxdeploy treats libjack as a system library and leaves it out of
           # the bundle even though libmpv dlopens it. Ship it explicitly and
           # let the launcher put AppDir/usr/lib on the loader path.
           JACK_LIB="$(ldconfig -p | awk '/libjack\.so\.0/ {print $NF; exit}')"
           if [ -n "$JACK_LIB" ]; then
-            mkdir -p AppDir/usr/lib
             cp -L "$JACK_LIB" AppDir/usr/lib/
           else
             echo "::warning::libjack.so.0 not found; AppImage may fail on systems without JACK"

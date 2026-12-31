@@ -10,7 +10,7 @@
 
 #include <GL/gl.h>
 #include <SDL2/SDL.h>
-#include <mpv/client.h>
+#include "mpv_dyn.h"
 
 #include <algorithm>
 #include <fstream>

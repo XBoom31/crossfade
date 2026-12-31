@@ -551,7 +551,28 @@ def run_qt(out_path):
         return EXIT_NO_ENGINE, f"Qt WebEngine could not be imported: {e}"
 
     app = QApplication.instance() or QApplication([])
-    profile = profile_cls(app) if profile_cls else None
+    state = {"cookies": {}, "done": False, "closed": False, "error": ""}
+
+    class View(QWebEngineView):
+        def closeEvent(self, event):
+            state["closed"] = True
+            app.quit()
+            event.accept()
+
+    view = View()
+    # Watch the cookie store of the profile the view actually uses. Creating a
+    # separate QWebEngineProfile and listening to that store never saw the
+    # login cookies: QWebEngineView pages live on the default profile, so the
+    # window appeared signed in but the helper only ever reported cancelled.
+    profile = None
+    try:
+        profile = view.page().profile()
+    except Exception:
+        profile = None
+    if profile is None and profile_cls is not None:
+        default_profile = getattr(profile_cls, "defaultProfile", None)
+        if callable(default_profile):
+            profile = default_profile()
     try:
         profile.setHttpUserAgent(UA)
     except Exception:
@@ -559,8 +580,6 @@ def run_qt(out_path):
     store = profile.cookieStore() if profile else None
     if store is None:
         return EXIT_NO_ENGINE, "The Qt WebEngine cookie store is unavailable"
-
-    state = {"cookies": {}, "done": False, "closed": False, "error": ""}
 
     def on_cookie(cookie):
         # Only the YouTube host's cookies are valid for music.youtube.com.
@@ -584,13 +603,6 @@ def run_qt(out_path):
     except Exception:
         pass
 
-    class View(QWebEngineView):
-        def closeEvent(self, event):
-            state["closed"] = True
-            app.quit()
-            event.accept()
-
-    view = View()
     view.setWindowTitle("Sign in to crossfade")
     view.resize(560, 840)
     view.setUrl(QUrl(START_URL))

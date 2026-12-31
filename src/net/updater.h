@@ -5,11 +5,15 @@
 // Cross-platform update checker and Linux self-updater.
 //
 // Flow:
-//   init(...)                  once, after settings are loaded
-//   check_async(manual)        background fetch of version.txt
+//   init(...)                  once, after settings are loaded; may resume a
+//                              background download for a cached update
+//   check_async(manual)        background fetch of version.txt; automatic
+//                              checks also download + stage on self-updatable
+//                              Linux installs
 //   poll()                     every frame on the main thread; surfaces toasts
-//   start_update()             toast/settings action: download + stage (Linux)
-//                              or launch the one-click installer (Windows)
+//   start_update()             toast/settings action: retry download + stage
+//                              (Linux) or launch the one-click installer
+//                              (Windows)
 //   restart_and_update()       "Restart & update" toast action
 //   apply_staged_at_startup()  early in app_run(); applies an ignored stage
 //   finalize_pending_update()  just before the process exits; applies after an

@@ -125,6 +125,39 @@ bool run_capture(const std::vector<std::string> &args, std::string &out)
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+bool check_deps_via_ldd(const std::string &exe, std::string &err)
+{
+    std::string out;
+    run_capture({"ldd", exe}, out);
+    std::istringstream lines(out);
+    std::string line;
+    std::string missing;
+    while (std::getline(lines, line))
+    {
+        const size_t pos = line.find("=> not found");
+        if (pos == std::string::npos)
+            continue;
+        std::string name = line.substr(0, pos);
+        const size_t first = name.find_first_not_of(" \t\r\n");
+        const size_t last = name.find_last_not_of(" \t\r\n");
+        if (first != std::string::npos)
+            name = name.substr(first, last - first + 1);
+        if (name.empty())
+            continue;
+        if (!missing.empty())
+            missing += ", ";
+        missing += name;
+    }
+    if (!missing.empty())
+    {
+        err = "The update needs " + missing +
+              ", which is not installed on this system. Your current version was left "
+              "unchanged.";
+        return false;
+    }
+    return true;
+}
+
 bool run_with_timeout(const std::vector<std::string> &args, int seconds,
                       const std::string &log_path)
 {
@@ -548,6 +581,17 @@ bool verify(const std::string &file, const std::string &sums_path,
 #endif
 }
 
+bool check_runtime_dependencies(const std::string &exe, std::string &err)
+{
+#ifdef P100_WINDOWS
+    (void)exe;
+    (void)err;
+    return true;
+#else
+    return check_deps_via_ldd(exe, err);
+#endif
+}
+
 bool extract(const std::string &archive, const std::string &dest_dir,
              const std::string &version, std::string &err)
 {
@@ -668,16 +712,31 @@ bool apply(const Target &target, const std::string &stage_dir,
             err = "The extracted release is missing.";
             return false;
         }
+        if (!check_runtime_dependencies(root + "/crossfade", err))
+            return false;
         auto add_file = [&](const std::string &rel, const std::string &dst, bool exec) {
             steps.push_back({root + "/" + rel, dst, rel, false, exec});
         };
         auto add_dir = [&](const std::string &rel, const std::string &dst) {
             steps.push_back({root + "/" + rel, dst, rel, true, false});
         };
+        auto add_onnx_runtime = [&](const std::string &dst_dir) {
+            std::error_code dir_ec;
+            for (const auto &entry : fs::directory_iterator(root, dir_ec))
+            {
+                if (dir_ec)
+                    break;
+                const std::string name = entry.path().filename().string();
+                if (name.rfind("libonnxruntime.so", 0) == 0)
+                    add_file(name, dst_dir + "/" + name, false);
+            }
+        };
 
         if (target.kind == Kind::FlatDir)
         {
             add_file("crossfade", target.root + "/crossfade", true);
+            add_file("crossfade-align", target.root + "/crossfade-align", true);
+            add_onnx_runtime(target.root);
             add_file("crossfade-login", target.root + "/crossfade-login", true);
             add_file("p100-backend.py", target.root + "/p100-backend.py", false);
             add_file("p100-backend-oauth.py", target.root + "/p100-backend-oauth.py", false);
@@ -685,6 +744,8 @@ bool apply(const Target &target, const std::string &stage_dir,
             add_file("crossfade.desktop", target.root + "/crossfade.desktop", false);
             add_file("README.md", target.root + "/README.md", false);
             add_file("LICENSE", target.root + "/LICENSE", false);
+            add_file("THIRD-PARTY-NOTICES.md", target.root + "/THIRD-PARTY-NOTICES.md",
+                     false);
             add_dir("py/cf_backend", target.root + "/py/cf_backend");
             add_dir("scripts", target.root + "/scripts");
             add_dir("assets-fonts", target.root + "/assets/fonts");
@@ -701,16 +762,25 @@ bool apply(const Target &target, const std::string &stage_dir,
         {
             const std::string share = target.root + "/share/crossfade";
             add_file("crossfade", target.root + "/bin/crossfade", true);
+            add_file("crossfade-align", target.root + "/bin/crossfade-align", true);
+            add_onnx_runtime(target.root + "/bin");
             add_file("crossfade-login", target.root + "/bin/crossfade-login", true);
             add_file("p100-backend.py", share + "/p100-backend.py", false);
             add_file("p100-backend-oauth.py", share + "/p100-backend-oauth.py", false);
             add_file("requirements.txt", share + "/requirements.txt", false);
+            add_file("LICENSE", share + "/LICENSE", false);
+            add_file("THIRD-PARTY-NOTICES.md", share + "/THIRD-PARTY-NOTICES.md", false);
             add_dir("py/cf_backend", share + "/py/cf_backend");
+            add_dir("runtime/ejs", share + "/runtime/ejs");
             add_file("scripts/crossfade-login-helper.py",
                      share + "/scripts/crossfade-login-helper.py", false);
+            add_file("scripts/crossfade-export-playlist.py",
+                     share + "/scripts/crossfade-export-playlist.py", false);
             add_file("scripts/bootstrap-venv.sh", share + "/scripts/bootstrap-venv.sh", true);
             add_file("scripts/fetch-js-runtime.sh",
                      share + "/scripts/fetch-js-runtime.sh", true);
+            add_file("scripts/fetch-autosync-models.py",
+                     share + "/scripts/fetch-autosync-models.py", false);
             add_dir("assets-fonts", share + "/assets/fonts");
             add_file("assets/crossfade-mark-dark-256.png",
                      share + "/assets/crossfade-mark-dark-256.png", false);
