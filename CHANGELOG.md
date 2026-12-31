@@ -2,6 +2,47 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.8.5 - 2026-12-31
+
+### New
+
+- **Global top-bar search works from every page.** Searching from any tab
+  opens the full Home search results and suggestions, while Downloads and
+  Playlists keep their dedicated local filters and Podcasts/Artists gained
+  their own page-local search fields.
+- **YouTube Music session rotation and reliable sign-in.** WebView2 sign-in
+  disables device-bound-session cookies so exported cookies can rotate, the
+  native session manager keeps a canonical runtime cookie jar with persistent
+  PSIDTS updates and periodic rotation, and Python workers run read-only
+  against it. Signed-out sessions fall back cleanly to guest mode instead of
+  surfacing backend failures.
+- **Auto-Sync models are provisioned by the installers.** Linux, deb/rpm,
+  AppImage and Windows setups fetch the pinned CTA aligner, vocabulary and beat
+  tracker (~400 MB) with size/SHA-256 verification and resume support; optional
+  vocal/karaoke/diarization models remain manual.
+- **Expanded stream-resolution fallback chain.** Playback and downloads now
+  share VisionOS progressive/HLS, WEB_REMIX with Deno/EJS, Python backend and
+  direct yt-dlp fallbacks, with bounded Range probing and actionable error
+  classification.
+- **Security hardening from the 0.8.5 audit.** Shell string construction was
+  removed from texture, updater, updater-check, diagnostics, playlist and auth
+  helper paths; video IDs and URLs are validated; Room EQ and Party servers
+  gained host/token/upload hardening and JSON parsing; archive updates and
+  imports reject path traversal, links and special files.
+
+### Fixes
+
+- **Loudness normalization sliders apply live.** Target loudness and true-peak
+  ceiling controls now update playback while dragging and persist on release;
+  max boost/cut remain available in Tunables.
+- **Cover and comment-avatar flicker fixed.** The texture cache never evicts a
+  texture referenced by the current frame, and small avatars use the cheaper
+  thumbnail path instead of loading full-size covers.
+- **Crossfade and transitions refined** with equal-power/cubic fades, smoother
+  hook landing and refined visual color morphing.
+- **Playback and library fixes** across Discord Rich Presence, MPRIS/SMTC,
+  cache/download handling, playlist sync, lyrics and AutoMix analysis.
+
 ## 0.8.4 - 2026-12-26
 
 ### New
