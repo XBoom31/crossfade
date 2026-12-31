@@ -86,11 +86,81 @@ int main()
     check(close_to(g1.incoming, 1.0) && close_to(g1.outgoing, 0.0), "gain end");
     const auto gmid = crossfade::gains(0.5);
     check(gmid.incoming > 0.0 && gmid.incoming < 1.0, "gain midpoint in range");
+    check(close_to(gmid.incoming, std::sqrt(0.5), 1e-6) &&
+              close_to(gmid.outgoing, std::sqrt(0.5), 1e-6),
+          "midpoint is symmetric 50/50 (-3 dB each)");
     check(close_to(gmid.incoming * gmid.incoming + gmid.outgoing * gmid.outgoing, 1.0),
           "gain constant power");
+    for (int i = 0; i <= 20; ++i)
+    {
+        const double t = i / 20.0;
+        const auto a = crossfade::gains(t);
+        const auto b = crossfade::gains(1.0 - t);
+        check(close_to(a.incoming, b.outgoing, 1e-6) &&
+                  close_to(a.outgoing, b.incoming, 1e-6),
+              "fade curve symmetric around midpoint");
+    }
     const auto gclamp = crossfade::gains(2.0);
     check(close_to(gclamp.incoming, 1.0) && close_to(gclamp.outgoing, 0.0),
           "gain clamps above one");
+
+    // mpv volume is cubic: 50 -> 0.125 linear amplitude, and the fade helper
+    // must undo that curve. Without it, a 0.315 linear incoming gain at the
+    // midpoint becomes 0.031 (-30 dB) and the transition sags.
+    check(close_to(crossfade::linear_gain_for_volume(0.0), 0.0), "volume zero gain");
+    check(close_to(crossfade::linear_gain_for_volume(50.0), 0.125),
+          "mpv cubic volume mapping");
+    check(close_to(crossfade::linear_gain_for_volume(
+                       crossfade::volume_for_linear_gain(100.0, 0.315)),
+                   0.315, 1e-6),
+          "linear gain round-trips through mpv volume");
+    check(close_to(crossfade::volume_for_linear_gain(100.0, 0.0), 0.0),
+          "fade silence maps to zero mpv volume");
+    check(close_to(crossfade::volume_for_linear_gain(100.0, 1.0), 100.0),
+          "full fade gain preserves full user volume");
+    check(close_to(crossfade::volume_for_linear_gain(50.0, 1.0), 50.0),
+          "full fade gain preserves reduced user volume");
+    check(close_to(crossfade::volume_for_linear_gain(130.0, 1.0), 130.0),
+          "full fade gain preserves boosted user volume");
+    const double mid_in_volume =
+        crossfade::volume_for_linear_gain(100.0, gmid.incoming);
+    check(close_to(mid_in_volume, 100.0 * std::cbrt(std::sqrt(0.5)), 1e-4),
+          "midpoint incoming mpv volume compensates the cubic curve");
+
+    // Across the whole ramp the actual linear amplitudes (after mpv's cubic
+    // mapping) must stay constant-power for every user volume setting.
+    bool fade_constant_power = true;
+    bool fade_endpoints = true;
+    for (int i = 0; i <= 40; ++i)
+    {
+        const double t = i / 40.0;
+        const auto g = crossfade::gains(t);
+        for (double user : {50.0, 100.0, 130.0})
+        {
+            const double in_lin = crossfade::linear_gain_for_volume(
+                crossfade::volume_for_linear_gain(user, g.incoming));
+            const double out_lin = crossfade::linear_gain_for_volume(
+                crossfade::volume_for_linear_gain(user, g.outgoing));
+            const double user_lin = crossfade::linear_gain_for_volume(user);
+            const double power = in_lin * in_lin + out_lin * out_lin;
+            if (std::fabs(power - user_lin * user_lin) > 1e-6)
+                fade_constant_power = false;
+        }
+        if (i == 0)
+        {
+            const double v = crossfade::volume_for_linear_gain(
+                100.0, crossfade::gains(0.0).outgoing);
+            fade_endpoints = fade_endpoints && close_to(v, 100.0, 1e-6);
+        }
+        if (i == 40)
+        {
+            const double v = crossfade::volume_for_linear_gain(
+                100.0, crossfade::gains(1.0).incoming);
+            fade_endpoints = fade_endpoints && close_to(v, 100.0, 1e-6);
+        }
+    }
+    check(fade_constant_power, "fade keeps constant audible power through mpv volume");
+    check(fade_endpoints, "fade endpoints hit exact user volume");
 
     Settings s;
     check(crossfade::audio_filter(s).empty(), "filter off");

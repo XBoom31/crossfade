@@ -1646,7 +1646,7 @@ int approximate_track_duration(const AppState &state, const std::string &track_i
 
 void maybe_enqueue_current_mix(AppState &state, double now)
 {
-    if (!state.settings.automix_enabled)
+    if (!state.settings.automix_enabled && !state.settings.skip_to_hook)
         return;
     if (power::low_power())
         return;
@@ -1698,7 +1698,8 @@ void maybe_enqueue_current_mix(AppState &state, double now)
 void enqueue_up_next(AppState &state, double now)
 {
     const bool want_align = state.settings.auto_sync_mode > 0;
-    const bool want_mix = state.settings.automix_enabled;
+    const bool want_mix =
+        state.settings.automix_enabled || state.settings.skip_to_hook;
     if (!want_align && !want_mix)
         return;
     std::vector<Track> lookahead;
@@ -1785,8 +1786,9 @@ void enqueue_up_next(AppState &state, double now)
 void enqueue_backfill(AppState &state, double now)
 {
     const bool want_align = state.settings.auto_sync_mode >= 2;
-    const bool want_mix = state.settings.automix_enabled && !power::low_power() &&
-                          state.current_tab != Tab::Podcasts;
+    const bool want_mix =
+        (state.settings.automix_enabled || state.settings.skip_to_hook) &&
+        !power::low_power() && state.current_tab != Tab::Podcasts;
     if (!want_align && !want_mix)
         return;
     if (g_last_backfill_scan > 0.0 && now - g_last_backfill_scan < 30.0)
@@ -1992,7 +1994,8 @@ void scheduler_tick(AppState &state, double now)
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         const bool auto_sync_on = state.settings.auto_sync_mode > 0;
-        const bool automix_on = state.settings.automix_enabled;
+        const bool automix_on =
+            state.settings.automix_enabled || state.settings.skip_to_hook;
         auto disabled_job = [&](const Job &job) {
             return (job.kind == 0 && !auto_sync_on) ||
                    (job.kind == 1 && !automix_on);

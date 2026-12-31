@@ -238,6 +238,14 @@ struct Settings
     // Trim silent intros through the same lavfi chain (leading silence only:
     // tail trimming needs stream buffering and would delay gapless playback).
     bool skip_silence = false;
+    // Jump over the incoming track's intro to its first vocal or first
+    // significant energy drop, timing the crossfade to END at that point so
+    // the hook lands at full volume.
+    bool skip_to_hook = false;
+    // 0 = use the full configured crossfade ending at the hook;
+    // 1 = use hook_lead_in_sec as a shorter lead-in ending at the hook.
+    int hook_overlap_mode = 0;
+    float hook_lead_in_sec = 4.0f;
     bool show_notifications = true;
     // Desktop pointer behaviour: play a track with a single click instead of
     // a double click. Touch taps already play on a single tap.
@@ -526,6 +534,10 @@ struct Settings
                skip_crossfade_duration == o.skip_crossfade_duration &&
                skip_crossfade_scope == o.skip_crossfade_scope &&
                volume_normalization == o.volume_normalization &&
+               skip_silence == o.skip_silence &&
+               skip_to_hook == o.skip_to_hook &&
+               hook_overlap_mode == o.hook_overlap_mode &&
+               hook_lead_in_sec == o.hook_lead_in_sec &&
                show_notifications == o.show_notifications &&
                endless_radio == o.endless_radio && ytdl_browser == o.ytdl_browser &&
                auth_mode == o.auth_mode && lyrics_panel_open == o.lyrics_panel_open &&

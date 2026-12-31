@@ -13,6 +13,15 @@ fi
 if [ -x "$SHARE/scripts/fetch-js-runtime.sh" ]; then
     "$SHARE/scripts/fetch-js-runtime.sh" "$SHARE/runtime" >/dev/null 2>&1 || true
 fi
+# Local Auto-Sync models (CTA aligner + beat tracker). Best effort: offline
+# installs without them still work and can fetch them later by re-running
+# scripts/fetch-autosync-models.py.
+if [ "${P100_SKIP_AUTOSYNC_MODELS:-0}" != "1" ] && \
+   [ -f "$SHARE/scripts/fetch-autosync-models.py" ] && \
+   command -v python3 >/dev/null 2>&1; then
+    python3 "$SHARE/scripts/fetch-autosync-models.py" \
+        --models-dir "$SHARE/models" >/dev/null 2>&1 || true
+fi
 # Best-effort: if this failed (offline install, missing venv module), the app
 # shows a backend error on first launch and `pip install -r requirements.txt`
 # into the venv fixes it.

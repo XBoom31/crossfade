@@ -459,85 +459,112 @@ void ui_backdrop_update(const AppState &state)
         g_backdrop.track_pending = true;
     }
 
-    bool have_target = false;
-    bool from_accent = false;
-    ImVec4 desired = g_backdrop.target;
-
-    // Paused / stopped: rest on the app accent instead of the cover colour,
-    // so play/pause breathes the backdrop between the two like the rest of
-    // the UI does. (No track loaded at all already lands on the accent.)
-    if (!state.playing)
+    const bool visual_morph = state.crossfade_active && state.playing &&
+                              state.crossfade_color_active;
+    const ImVec4 previous = g_backdrop.color;
+    if (visual_morph)
     {
-        desired = g_accent;
-        have_target = true;
-        from_accent = true;
-    }
-    else if (state.current_thumbnail_url.empty())
-    {
-        // Nothing loaded: use the app accent (portal / daily colour).
-        desired = g_accent;
-        have_target = true;
-        from_accent = true;
-    }
-    else
-    {
-        const TextureColor cover = texture_dominant_color(state.current_thumbnail_url);
-        if (cover.ready)
-        {
-            // Greyscale covers fall back to the accent rather than producing
-            // a washed-out grey haze.
-            desired = cover.valid ? ImVec4(cover.r, cover.g, cover.b, 1.0f) : g_accent;
-            have_target = true;
-            from_accent = !cover.valid;
-        }
-        // Not decoded yet: keep the previous tint. It will crossfade as soon
-        // as the colour is available, which avoids a flash through the accent.
-    }
-
-    if (have_target)
-    {
-        g_backdrop.accent_fallback = from_accent;
-        if (color_distance(desired, g_backdrop.target) > 0.006f)
-        {
-            g_backdrop.target = desired;
-
-            // When an audio crossfade is actually in flight, blend the wash
-            // through the same 34-66% window as the bottom-bar metadata. That
-            // keeps the colour change centered on the visual hand-off instead
-            // of running behind it. With no crossfade use the quick ease.
-            const bool sync = ui_animations_enabled() && state.crossfade_active &&
-                              state.crossfade_seconds > 0.15f;
-            if (sync)
-            {
-                g_backdrop.from_color = g_backdrop.color;
-                g_backdrop.crossfade_synced = true;
-            }
-            else
-                g_backdrop.crossfade_synced = false;
-        }
-
-        // Fire the change flourish as soon as we have a usable target for the
-        // new track (the cover may have needed a moment to decode).
-        if (g_backdrop.track_pending)
+        g_backdrop.target = state.crossfade_color_to;
+        g_backdrop.accent_fallback =
+            state.crossfade_color_to_ready && state.crossfade_color_to_accent;
+        g_backdrop.crossfade_synced = false;
+        if (g_backdrop.track_pending && state.crossfade_color_to_ready)
         {
             g_backdrop.pulse = 1.0f;
             g_backdrop.track_pending = false;
         }
-    }
-
-    const ImVec4 previous = g_backdrop.color;
-    if (g_backdrop.crossfade_synced && state.crossfade_active)
-    {
-        const float p = clampf((state.crossfade_progress - 0.34f) / 0.32f, 0.0f, 1.0f);
-        g_backdrop.color = lerp4(g_backdrop.from_color, g_backdrop.target,
-                                 smootherstep01(p));
-        if (!power::low_power())
+        g_backdrop.color = lerp4(state.crossfade_color_from,
+                                 state.crossfade_color_to,
+                                 state.crossfade_color_mix);
+        if (state.crossfade_color_mix > 0.0005f &&
+            state.crossfade_color_mix < 0.9995f && !power::low_power())
             ui_anim_request();
     }
     else
     {
-        g_backdrop.crossfade_synced = false;
-        g_backdrop.color = ease_color(g_backdrop.color, g_backdrop.target, 2.35f);
+        bool have_target = false;
+        bool from_accent = false;
+        ImVec4 desired = g_backdrop.target;
+
+        // Paused / stopped: rest on the app accent instead of the cover colour,
+        // so play/pause breathes the backdrop between the two like the rest of
+        // the UI does. (No track loaded at all already lands on the accent.)
+        if (!state.playing)
+        {
+            desired = g_accent;
+            have_target = true;
+            from_accent = true;
+        }
+        else if (state.current_thumbnail_url.empty())
+        {
+            // Nothing loaded: use the app accent (portal / daily colour).
+            desired = g_accent;
+            have_target = true;
+            from_accent = true;
+        }
+        else
+        {
+            const TextureColor cover =
+                texture_dominant_color(state.current_thumbnail_url);
+            if (cover.ready)
+            {
+                // Greyscale covers fall back to the accent rather than producing
+                // a washed-out grey haze.
+                desired = cover.valid ? ImVec4(cover.r, cover.g, cover.b, 1.0f)
+                                      : g_accent;
+                have_target = true;
+                from_accent = !cover.valid;
+            }
+            // Not decoded yet: keep the previous tint. It will crossfade as soon
+            // as the colour is available, which avoids a flash through the accent.
+        }
+
+        if (have_target)
+        {
+            g_backdrop.accent_fallback = from_accent;
+            if (color_distance(desired, g_backdrop.target) > 0.006f)
+            {
+                g_backdrop.target = desired;
+
+                // When an audio crossfade is actually in flight, blend the wash
+                // through the same 34-66% window as the bottom-bar metadata. That
+                // keeps the colour change centered on the visual hand-off instead
+                // of running behind it. With no crossfade use the quick ease.
+                const bool sync = ui_animations_enabled() && state.crossfade_active &&
+                                  state.crossfade_seconds > 0.15f;
+                if (sync)
+                {
+                    g_backdrop.from_color = g_backdrop.color;
+                    g_backdrop.crossfade_synced = true;
+                }
+                else
+                    g_backdrop.crossfade_synced = false;
+            }
+
+            // Fire the change flourish as soon as we have a usable target for the
+            // new track (the cover may have needed a moment to decode).
+            if (g_backdrop.track_pending)
+            {
+                g_backdrop.pulse = 1.0f;
+                g_backdrop.track_pending = false;
+            }
+        }
+
+        if (g_backdrop.crossfade_synced && state.crossfade_active)
+        {
+            const float p =
+                clampf((state.crossfade_progress - 0.34f) / 0.32f, 0.0f, 1.0f);
+            g_backdrop.color = lerp4(g_backdrop.from_color, g_backdrop.target,
+                                     smootherstep01(p));
+            if (!power::low_power())
+                ui_anim_request();
+        }
+        else
+        {
+            g_backdrop.crossfade_synced = false;
+            g_backdrop.color =
+                ease_color(g_backdrop.color, g_backdrop.target, 2.35f);
+        }
     }
 
     if (g_backdrop.pulse > 0.0f)

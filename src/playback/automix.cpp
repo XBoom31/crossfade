@@ -640,6 +640,166 @@ double snap_to_incoming_grid(const MixAnalysis &in, double t, double limit)
 }
 } // namespace
 
+namespace
+{
+double snap_hook_grid(const MixAnalysis &a, double target)
+{
+    const auto &grid = !a.downbeat_times.empty() ? a.downbeat_times : a.beat_times;
+    double best = target;
+    double best_d = 0.85;
+    for (double g : grid)
+    {
+        if (!std::isfinite(g) || g < 0.0 || g > a.duration_sec)
+            continue;
+        // Prefer a musical boundary at or just before the event so the vocal
+        // or drop still lands after the incoming track reaches full level.
+        if (g > target + 0.30)
+            continue;
+        const double d = std::fabs(g - target);
+        if (d < best_d)
+        {
+            best_d = d;
+            best = g;
+        }
+    }
+    return best;
+}
+} // namespace
+
+HookTarget find_hook_target(const MixAnalysis &a)
+{
+    HookTarget out;
+    const double dur = a.duration_sec;
+    if (!std::isfinite(dur) || dur <= 0.0)
+        return out;
+    constexpr double kMinSkipSec = 3.0;
+    // Never jump to something in the tail of the track: leave at least 35%
+    // (and never less than 30 s) and only target the first half of the song.
+    const double min_remaining = std::max(30.0, dur * 0.35);
+    const double max_target = std::min(dur * 0.5, dur - min_remaining);
+    auto valid = [&](double t) {
+        return std::isfinite(t) && t >= kMinSkipSec && t <= max_target;
+    };
+
+    // Vocals right at the start mean there is no intro to skip; don't jump
+    // ahead to a later chorus/drop and cut the first verse.
+    if (a.first_vocal_sec >= 0.0 && a.first_vocal_sec < kMinSkipSec)
+        return out;
+
+    double earliest = 1e9;
+    bool is_vocal = false;
+    std::string why;
+    if (valid(a.first_vocal_sec))
+    {
+        earliest = a.first_vocal_sec;
+        is_vocal = true;
+        why = "first vocal";
+    }
+
+    if (!a.energy_curve.empty())
+    {
+        const int n = (int)a.energy_curve.size();
+        float peak = 0.0f;
+        for (float v : a.energy_curve)
+            peak = std::max(peak, v);
+        if (peak > 0.08f)
+        {
+            const int first_bin = std::max(1, (int)std::ceil(kMinSkipSec / 0.5));
+            for (int i = first_bin; i + 1 < n; ++i)
+            {
+                const double t = (double)i * 0.5;
+                if (!valid(t) || t >= earliest)
+                    break;
+                const int b0 = std::max(0, i - 4);
+                double before = 0.0;
+                int before_n = 0;
+                for (int k = b0; k < i; ++k)
+                {
+                    before += (double)a.energy_curve[(size_t)k];
+                    ++before_n;
+                }
+                if (before_n > 0)
+                    before /= (double)before_n;
+                const int a1 = std::min(n, i + 4);
+                double after = 0.0;
+                float after_peak = 0.0f;
+                int after_n = 0;
+                for (int k = i; k < a1; ++k)
+                {
+                    after += (double)a.energy_curve[(size_t)k];
+                    after_peak = std::max(after_peak, a.energy_curve[(size_t)k]);
+                    ++after_n;
+                }
+                if (after_n > 0)
+                    after /= (double)after_n;
+                const bool drop =
+                    after_peak >= peak * 0.78f &&
+                    after >= peak * 0.58 &&
+                    before <= peak * 0.55 &&
+                    after >= before * 1.55 + 0.06;
+                if (drop)
+                {
+                    // The look-ahead window can straddle the drop by a bin.
+                    // Pin the target to the first bin that actually crosses
+                    // into the new high-energy level.
+                    const double jump_level =
+                        std::max(peak * 0.55, before * 1.45);
+                    int first_high = i;
+                    for (int k = i; k < a1; ++k)
+                    {
+                        if ((double)a.energy_curve[(size_t)k] >= jump_level)
+                        {
+                            first_high = k;
+                            break;
+                        }
+                    }
+                    earliest = (double)first_high * 0.5;
+                    is_vocal = false;
+                    why = "first energy drop";
+                    break;
+                }
+            }
+        }
+    }
+
+    if (earliest >= 1e8)
+        return out;
+    const double snapped = snap_hook_grid(a, earliest);
+    out.found = true;
+    out.vocal = is_vocal;
+    out.target_sec = snapped;
+    out.reason = why;
+    return out;
+}
+
+HookFadePlan plan_hook_fade(const MixAnalysis &analysis, double crossfade_sec,
+                            int overlap_mode, double lead_in_sec)
+{
+    HookFadePlan out;
+    if (!std::isfinite(crossfade_sec) || crossfade_sec <= 0.05)
+        return out;
+    const HookTarget target = find_hook_target(analysis);
+    if (!target.found)
+        return out;
+    double window = crossfade_sec;
+    if (overlap_mode == 1)
+    {
+        const double lead = std::isfinite(lead_in_sec) ? lead_in_sec : 4.0;
+        window = std::min(crossfade_sec, std::max(0.5, lead));
+    }
+    const double fade = std::min(window, target.target_sec);
+    if (fade <= 0.05)
+        return out;
+    out.active = true;
+    out.vocal = target.vocal;
+    out.target_sec = target.target_sec;
+    out.fade_sec = fade;
+    out.in_start_sec = std::max(0.0, target.target_sec - fade);
+    out.reason = target.reason +
+                 (overlap_mode == 1 ? " / short lead-in" : " / full crossfade");
+    return out;
+}
+
 double average_energy_curve(const MixAnalysis *a)
 {
     if (!a || a->energy_curve.empty())

@@ -270,7 +270,14 @@ void draw_cover(ImDrawList *dl, const std::string &url, ImVec2 pmin, ImVec2 pmax
                       rounding);
     if (url.empty())
         return;
-    const TextureInfo ti = texture_cover_info_hires(url);
+    // Only the large sleeve gets the high-resolution variant. Comment
+    // avatars are 21-30 px circles; upgrading their =s88 URLs to 1080px
+    // produced 1024x1024 (4 MB) textures each, which blew the cover cache
+    // budget with a single screen of comments and made the About panel
+    // thrash/reupload covers every frame.
+    const float span = std::max(pmax.x - pmin.x, pmax.y - pmin.y);
+    const TextureInfo ti = span >= 96.0f ? texture_cover_info_hires(url)
+                                         : texture_info(url);
     if (!ti.id)
         return;
     float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;

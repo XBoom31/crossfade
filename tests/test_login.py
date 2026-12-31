@@ -241,6 +241,30 @@ def test_webview2_cookie_map(failures):
           "still reads dict-style cookies", failures)
 
 
+def test_webview2_unbound_args(failures):
+    """Google sign-in must disable DBSC so the exported cookies can rotate."""
+    import importlib.util
+
+    helper = os.path.join(ROOT, "scripts", "crossfade-login-helper.py")
+    spec = importlib.util.spec_from_file_location(
+        "crossfade_login_helper_unbound", helper)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    merged = module._webview2_google_browser_args(
+        "--proxy-server=http://127.0.0.1:8080 --disable-features=CustomFeature")
+    check("--proxy-server=http://127.0.0.1:8080" in merged,
+          "existing WebView2 browser args are kept", failures)
+    check("CustomFeature" in merged, "existing disabled features are kept", failures)
+    for feature in ("DeviceBoundSessions", "EnableBoundSessionCredentials"):
+        check(feature in merged, f"{feature} is disabled for Google sign-in", failures)
+    check(merged.count("--disable-features=") == 1,
+          "disabled features are merged into one switch", failures)
+    check("__Secure-1PSIDRTS" in module.WEBVIEW2_BOUND_COOKIES and
+          "__Secure-3PSIDRTS" in module.WEBVIEW2_BOUND_COOKIES,
+          "DBSC-bound cookies are recognised", failures)
+
+
 def test_webview2_navigation_gate(failures):
     """Only a session on the returned target origin counts as signed in.
 
@@ -350,6 +374,10 @@ def test_system_python_not_shadowed(failures):
     binary and has no system site-packages, so deduping by realpath skipped
     /usr/bin/python3 and PyGObject/WebKitGTK was never found.
     """
+    if os.name == "nt":
+        # Windows venvs copy the launcher instead of symlinking a POSIX
+        # interpreter, so the prefix-based identity check is POSIX-specific.
+        return
     import importlib.util
 
     helper = os.path.join(ROOT, "scripts", "crossfade-login-helper.py")
@@ -505,6 +533,33 @@ def test_runtime_cookie_jar(failures):
           "old rotations are not merged into a new browser.json", failures)
 
 
+def test_auth_readonly(failures):
+    """Python workers must not race the native single writer of runtime cookies."""
+    root = tempfile.mkdtemp(prefix="crossfade-readonly-")
+    path = os.path.join(root, "browser.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({
+            "cookie": "SAPISID=s; __Secure-3PAPISID=p; SID=sid; "
+                      "__Secure-1PSIDTS=old",
+            "authorization": "SAPISIDHASH 1_x",
+            "user-agent": "test-ua",
+        }, f)
+    old = os.environ.get("P100_AUTH_READONLY")
+    os.environ["P100_AUTH_READONLY"] = "1"
+    try:
+        check(login._auth_readonly(), "readonly env flag is detected", failures)
+        login.prepare_runtime_auth(path)
+        check(not os.path.exists(os.path.join(root, login.RUNTIME_COOKIES_FILE)),
+              "readonly prepare_runtime_auth does not seed the runtime jar", failures)
+        check(login.load_runtime_cookies(path).get("SID") == "sid",
+              "readonly fallback still reads the base session", failures)
+    finally:
+        if old is None:
+            os.environ.pop("P100_AUTH_READONLY", None)
+        else:
+            os.environ["P100_AUTH_READONLY"] = old
+
+
 def test_cookie_host_preference(failures):
     """music.youtube.com only accepts the .youtube.com copy of each cookie.
 
@@ -592,6 +647,7 @@ def main():
     test_atomic_install(failures)
     test_ytdlp_jar(failures)
     test_webview2_cookie_map(failures)
+    test_webview2_unbound_args(failures)
     test_webview2_navigation_gate(failures)
     test_verify_cookie_map(failures)
     test_chrome_lock_hint(failures)
@@ -599,6 +655,7 @@ def main():
     test_system_python_not_shadowed(failures)
     test_firefox_sessions(failures)
     test_runtime_cookie_jar(failures)
+    test_auth_readonly(failures)
     test_cookie_host_preference(failures)
     test_verify_auth_file(failures)
     if not failures:

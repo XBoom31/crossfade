@@ -70,6 +70,103 @@ int main()
               "clashing Camelot keys score low");
     }
 
+    // ---- Intro jump to first vocal / energy drop ----
+    {
+        MixAnalysis a;
+        a.duration_sec = 240.0;
+        a.first_vocal_sec = -1.0;
+        a.energy_curve.assign(480, 0.1f);
+        a.downbeat_times = {12.0, 24.0, 28.0};
+
+        check(!find_hook_target(a).found, "flat quiet curve has no jump target");
+
+        a.first_vocal_sec = 12.0;
+        HookTarget t = find_hook_target(a);
+        check(t.found && t.vocal && near(t.target_sec, 12.0),
+              "first vocal becomes the hook target");
+
+        // Low-energy intro then a sustained jump at 25 s (bin 50).
+        a.first_vocal_sec = -1.0;
+        for (size_t i = 0; i < a.energy_curve.size(); ++i)
+            a.energy_curve[i] = i < 50 ? 0.08f : 0.8f;
+        a.downbeat_times = {16.0, 25.0, 32.0};
+        t = find_hook_target(a);
+        check(t.found && !t.vocal && near(t.target_sec, 25.0),
+              "sustained energy jump becomes the first drop target");
+
+        // Vocal before the drop wins (earliest target).
+        a.first_vocal_sec = 15.0;
+        t = find_hook_target(a);
+        check(t.found && t.vocal && near(t.target_sec, 15.0),
+              "earlier vocal wins over later drop");
+
+        // Drop before the vocal wins.
+        a.first_vocal_sec = 35.0;
+        for (size_t i = 0; i < a.energy_curve.size(); ++i)
+            a.energy_curve[i] = i < 30 ? 0.05f : 0.85f;
+        t = find_hook_target(a);
+        check(t.found && !t.vocal && near(t.target_sec, 15.0),
+              "earlier drop wins over later vocal");
+
+        // Hook fade modes: full configured overlap vs short lead-in, both
+        // ending at the target so the hook lands at full volume.
+        MixAnalysis dip;
+        dip.duration_sec = 240.0;
+        dip.first_vocal_sec = -1.0;
+        dip.energy_curve.assign(480, 0.08f);
+        for (size_t i = 50; i < dip.energy_curve.size(); ++i)
+            dip.energy_curve[i] = 0.8f;
+        dip.downbeat_times = {25.0};
+        HookFadePlan full = plan_hook_fade(dip, 20.0, 0, 4.0);
+        check(full.active && near(full.target_sec, 25.0) &&
+                  near(full.fade_sec, 20.0) && near(full.in_start_sec, 5.0),
+              "full crossfade ends at the hook");
+        HookFadePlan shortfade = plan_hook_fade(dip, 20.0, 1, 4.0);
+        check(shortfade.active && near(shortfade.target_sec, 25.0) &&
+                  near(shortfade.fade_sec, 4.0) &&
+                  near(shortfade.in_start_sec, 21.0),
+              "short lead-in jumps closer to the hook");
+        MixAnalysis early;
+        early.duration_sec = 240.0;
+        early.first_vocal_sec = -1.0;
+        early.energy_curve.assign(480, 0.05f);
+        for (size_t i = 20; i < early.energy_curve.size(); ++i)
+            early.energy_curve[i] = 0.8f;
+        early.downbeat_times = {10.0};
+        HookFadePlan short_target = plan_hook_fade(early, 20.0, 0, 4.0);
+        check(short_target.active && near(short_target.target_sec, 10.0) &&
+                  near(short_target.fade_sec, 10.0) &&
+                  near(short_target.in_start_sec, 0.0),
+              "early hook shortens the full blend to land on target");
+
+        // Vocals at the very start mean no intro to skip.
+        MixAnalysis starts_vocal;
+        starts_vocal.duration_sec = 180.0;
+        starts_vocal.first_vocal_sec = 0.5;
+        starts_vocal.energy_curve.assign(360, 0.9f);
+        check(!find_hook_target(starts_vocal).found,
+              "immediate vocals suppress intro jumping");
+
+        // Target too late in a short track is ignored.
+        MixAnalysis late;
+        late.duration_sec = 60.0;
+        late.first_vocal_sec = 45.0;
+        late.energy_curve.assign(120, 0.0f);
+        check(!find_hook_target(late).found, "late hook target is ignored");
+
+        // A late drop near the tail is ignored even when no vocal was found:
+        // hook jumps must leave a substantial part of the track to play.
+        MixAnalysis late_drop;
+        late_drop.duration_sec = 100.0;
+        late_drop.first_vocal_sec = -1.0;
+        late_drop.energy_curve.assign(200, 0.05f);
+        for (size_t i = 150; i < late_drop.energy_curve.size(); ++i)
+            late_drop.energy_curve[i] = 0.85f;
+        late_drop.downbeat_times = {75.0};
+        check(!find_hook_target(late_drop).found,
+              "drop in the last third of a track is not a hook jump");
+    }
+
     // ---- TransitionPlanner guardrails ----
     {
         const MixAnalysis out_a = good_analysis(240.0, 128.0, "8B");

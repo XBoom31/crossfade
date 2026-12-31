@@ -167,6 +167,10 @@ extern bool g_video_follow_track;
 
 void show_notification(const std::string &title, const std::string &body,
                        const std::string &icon_path = "");
+// Track-change toasts are only useful when the window is not visible; the
+// open app already shows the new song in its player/queue.
+void show_track_notification(const std::string &title, const std::string &body,
+                             const std::string &icon_path = "");
 #ifndef P100_WINDOWS
 // Stop the notification worker before libnotify is torn down.
 void stop_notifications();

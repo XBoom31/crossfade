@@ -457,6 +457,8 @@ void draw_stats_panel(AppState &state)
     // Shared helper for jumping from a stats element to the artist page.
     auto goto_artist = [&](const std::string &name) {
         ++state.search_id;
+        std::snprintf(state.artist_search_buffer, sizeof(state.artist_search_buffer),
+                      "%s", name.c_str());
         state.queued_artist_search = name;
         state.artist_search_dirty = true;
         state.artist_search_active = true;

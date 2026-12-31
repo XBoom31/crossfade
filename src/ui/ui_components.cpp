@@ -1632,6 +1632,62 @@ void ui_draw_cover(ImDrawList *dl, const std::string &url, ImVec2 pmin, ImVec2 p
                         tint, rounding);
 }
 
+bool ui_filter_field(const char *id, const char *hint, char *buf, size_t buf_size,
+                     float width)
+{
+    const UiMetrics &m = ui_m();
+    if (!id || !buf || buf_size == 0 || width < 40.0f)
+        return false;
+    const float height = m.control_h;
+    const float pad_x = 32.0f * m.layout_scale;
+    const float pad_y = std::max(1.0f, (height - ImGui::GetFontSize()) * 0.5f);
+    ui_push_regular(16.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(pad_x, pad_y));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, height * 0.5f);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ui_c().frame_bg);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ui_c().frame_bg_hovered);
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ui_c().frame_bg_active);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
+    ImGui::PushStyleColor(ImGuiCol_Text, ui_c().text);
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, ui_c().text_muted);
+    ImGui::SetNextItemWidth(width);
+    ImGui::SetNextItemAllowOverlap();
+    const bool edited = ImGui::InputTextWithHint(id, hint ? hint : "", buf, buf_size);
+    const bool active = ImGui::IsItemActive();
+    const bool hovered = ImGui::IsItemHovered();
+    const ImVec2 fpos = ImGui::GetItemRectMin();
+    const ImVec2 fmax = ImGui::GetItemRectMax();
+    ImGui::PopStyleColor(6);
+    ImGui::PopStyleVar(2);
+    ImGui::PopFont();
+
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float r = height * 0.5f;
+    dl->AddRect(fpos, fmax,
+                (active || hovered) ? ui_accent_u32(0.55f) : ui_border_u32(), r, 0,
+                1.0f);
+    ui_draw_icon(dl, UiIcon::Search,
+                 ImVec2(fpos.x + 17.0f * m.layout_scale, (fpos.y + fmax.y) * 0.5f),
+                 14.5f * m.layout_scale,
+                 (active || hovered) ? ui_accent_text_u32() : ui_text_muted_u32(),
+                 1.5f);
+    bool changed = edited;
+    if (buf[0] != '\0')
+    {
+        const float cb = height * 0.78f;
+        ImGui::SetCursorScreenPos(
+            ImVec2(fmax.x - cb - 4.0f * m.layout_scale,
+                   fpos.y + (height - cb) * 0.5f));
+        const std::string clear_id = std::string(id) + "_clear";
+        if (ui_icon_button(clear_id.c_str(), UiIcon::Close, cb, false, 0, "Clear"))
+        {
+            buf[0] = '\0';
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 // A small outlined pill used for the hero metadata ("ENDLESS", track count,
 // duration). Returns its width so the caller can pack chips left to right.
 float ui_meta_chip(ImDrawList *dl, const UiMetrics &m, const char *text, ImVec2 pos,

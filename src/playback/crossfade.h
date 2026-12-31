@@ -84,8 +84,15 @@ struct Gains
     double outgoing = 1.0;
 };
 
-// Perceptually even constant-power ramp. `progress` is 0..1.
+// Symmetric constant-power ramp. `progress` is 0..1. Values are linear
+// amplitude gains; convert them for mpv with volume_for_linear_gain().
 Gains gains(double progress);
+
+// mpv's `volume` property is cubic: volume/100 gives amplitude only after
+// cubing. These helpers apply/remove that mapping so a linear fade gain lands
+// as the intended amplitude instead of sagging in the middle of the fade.
+double linear_gain_for_volume(double mpv_volume);
+double volume_for_linear_gain(double user_volume, double linear_gain);
 
 // Structural mpv audio filter chain (silence trim, EQ, room EQ, tone, echo,
 // extra chain) without the loudness gain filter.

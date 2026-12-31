@@ -77,6 +77,21 @@ warning: the Deno runtime could not be installed, so playback may fail with
 EOF
     fi
 fi
+# Local Auto-Sync models (CTA aligner + beat tracker, ~400 MB). The script
+# verifies pinned sizes/SHA-256 and skips files already present, so upgrades
+# and offline installs with pre-placed models work. Optional vocal/karaoke/
+# diarization models are still placed manually.
+if [ "${P100_SKIP_AUTOSYNC_MODELS:-0}" != "1" ]; then
+    MODELS_PY="$ROOT/scripts/fetch-autosync-models.py"
+    if [ -x "$VENV/bin/python" ]; then
+        "$VENV/bin/python" "$MODELS_PY" || {
+            echo "warning: Auto-Sync models could not be provisioned; core lyrics alignment will need them in the models folder." >&2
+        }
+    else
+        echo "warning: Python venv missing; skipped Auto-Sync model download." >&2
+    fi
+fi
+
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$PREFIX/share/applications" >/dev/null 2>&1 || true
 fi

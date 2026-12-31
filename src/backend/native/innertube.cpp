@@ -539,6 +539,13 @@ bool pick_format(const jsonv::Value &root, StreamResult &out, ResolveTrace &trac
     scan(sd["formats"]);
     trace.audio_formats = (int)found.size();
 
+    // Keep the HLS master URL even when a progressive format exists: if the
+    // progressive URL rejects mpv's open-ended Range, the same player reply
+    // still gives us the VisionOS HLS audio rendition without another request.
+    const std::string hls = sd.str("hlsManifestUrl");
+    if (!hls.empty())
+        out.hls_master_url = hls;
+
     if (!found.empty())
     {
         const Candidate &best =
@@ -554,8 +561,8 @@ bool pick_format(const jsonv::Value &root, StreamResult &out, ResolveTrace &trac
         return true;
     }
 
-    // Some clients only expose a master HLS playlist. mpv/ffmpeg can play it.
-    const std::string hls = sd.str("hlsManifestUrl");
+    // Some clients only expose a master HLS playlist. mpv/ffmpeg can play the
+    // selected audio rendition directly.
     if (!hls.empty())
     {
         out.ok = true;
@@ -668,7 +675,167 @@ void record(const ResolveTrace &trace)
     if (g_traces.size() > kTraceMax)
         g_traces.resize(kTraceMax);
 }
+
+std::string hls_attr(const std::string &line, const std::string &name)
+{
+    const std::string needle = name + "=";
+    std::size_t pos = 0;
+    while ((pos = line.find(needle, pos)) != std::string::npos)
+    {
+        const bool boundary =
+            pos == 0 || line[pos - 1] == ',' || line[pos - 1] == ':';
+        const std::size_t value_at = pos + needle.size();
+        if (!boundary || value_at >= line.size())
+        {
+            pos = value_at;
+            continue;
+        }
+        if (line[value_at] == '"')
+        {
+            const std::size_t end = line.find('"', value_at + 1);
+            if (end == std::string::npos)
+                return "";
+            return line.substr(value_at + 1, end - value_at - 1);
+        }
+        const std::size_t end = line.find(',', value_at);
+        return line.substr(value_at, end == std::string::npos
+                                       ? std::string::npos
+                                       : end - value_at);
+    }
+    return "";
+}
+
+std::string resolve_relative_url(const std::string &base,
+                                 const std::string &relative)
+{
+    if (relative.rfind("http://", 0) == 0 ||
+        relative.rfind("https://", 0) == 0)
+        return relative;
+    const std::size_t scheme = base.find("://");
+    if (scheme == std::string::npos)
+        return relative;
+    if (relative.rfind("//", 0) == 0)
+        return base.substr(0, scheme + 1) + relative;
+    const std::size_t host_end = base.find('/', scheme + 3);
+    const std::string origin =
+        base.substr(0, host_end == std::string::npos ? base.size() : host_end);
+    if (!relative.empty() && relative[0] == '/')
+        return origin + relative;
+    const std::size_t query = base.find('?');
+    const std::string path_only =
+        base.substr(0, query == std::string::npos ? base.size() : query);
+    const std::size_t slash = path_only.find_last_of('/');
+    if (slash == std::string::npos || slash < scheme + 3)
+        return origin + "/" + relative;
+    return path_only.substr(0, slash + 1) + relative;
+}
 } // namespace
+
+void extract_hls_audio_url(const std::string &master_body,
+                           const std::string &master_url, std::string &audio_url,
+                           std::string &error)
+{
+    audio_url.clear();
+    error.clear();
+    if (master_body.find("#EXTM3U") == std::string::npos)
+    {
+        error = "not an HLS playlist";
+        return;
+    }
+    struct AudioRendition
+    {
+        std::string uri;
+        std::string group;
+        bool is_default = false;
+    };
+    std::vector<AudioRendition> audio;
+    std::istringstream lines(master_body);
+    std::string line;
+    bool media_playlist = false;
+    while (std::getline(lines, line))
+    {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.rfind("#EXTINF:", 0) == 0 ||
+            line.rfind("#EXT-X-TARGETDURATION:", 0) == 0)
+            media_playlist = true;
+        if (line.rfind("#EXT-X-MEDIA:", 0) != 0)
+            continue;
+        if (hls_attr(line, "TYPE") != "AUDIO")
+            continue;
+        const std::string uri = hls_attr(line, "URI");
+        if (uri.empty())
+            continue;
+        AudioRendition r;
+        r.uri = uri;
+        r.group = hls_attr(line, "GROUP-ID");
+        r.is_default = hls_attr(line, "DEFAULT") == "YES";
+        audio.push_back(std::move(r));
+    }
+    if (audio.empty())
+    {
+        // A media playlist is its own selected rendition.
+        if (media_playlist)
+        {
+            audio_url = master_url;
+            return;
+        }
+        error = "no HLS audio rendition";
+        return;
+    }
+    // YouTube's VisionOS master advertises a low-bitrate audio group for the
+    // smallest video variants and the normal AAC group (234) for the rest.
+    // Prefer 234, then DEFAULT=YES, then the first audio rendition.
+    const AudioRendition *chosen = nullptr;
+    for (const AudioRendition &r : audio)
+        if (r.group == "234")
+        {
+            chosen = &r;
+            break;
+        }
+    if (!chosen)
+        for (const AudioRendition &r : audio)
+            if (r.is_default)
+            {
+                chosen = &r;
+                break;
+            }
+    if (!chosen)
+        chosen = &audio.front();
+    audio_url = resolve_relative_url(master_url, chosen->uri);
+}
+
+bool resolve_hls_audio(const std::string &master_url, std::string &audio_url,
+                       std::string &error)
+{
+    audio_url.clear();
+    error.clear();
+    if (!http_available())
+    {
+        error = "native backend needs TLS (OpenSSL)";
+        return false;
+    }
+    std::string cookie_jar;
+    const std::vector<HttpHeader> headers = {
+        {"User-Agent", kWebUa},
+        {"Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*"},
+        {"Referer", "https://www.youtube.com/"},
+    };
+    const HttpResult res = http_get(master_url, headers, cookie_jar);
+    if (!res.ok)
+    {
+        error = "HLS manifest: " + res.error;
+        return false;
+    }
+    extract_hls_audio_url(res.body, master_url, audio_url, error);
+    if (audio_url.empty())
+    {
+        if (error.empty())
+            error = "no HLS audio rendition";
+        return false;
+    }
+    return true;
+}
 
 StreamResult resolve_audio(const std::string &video_id)
 {

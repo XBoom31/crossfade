@@ -405,7 +405,21 @@ void resolve_audio(const std::string &video_id, const std::string &video_url,
                 req.path = video_url; // mpv resolves this itself as a fallback
             }
         }
-        req.remote = true;
+        // A background predownload may finish while the stream URL is being
+        // resolved. Prefer the finished cache file: playing the just-written
+        // audio avoids a redundant stream load (and its occasional 403).
+        const std::string finished_cache = find_cached_audio_path(video_id);
+        if (!finished_cache.empty())
+        {
+            req.path = finished_cache;
+            req.remote = false;
+            std::lock_guard<std::mutex> lock(g_play_fail_mutex);
+            g_play_fail_hint.clear();
+        }
+        else
+        {
+            req.remote = true;
+        }
     }
     // True loudness normalization needs the measured integrated loudness before
     // a local/cached track starts. This runs on the resolve worker, so the UI
@@ -680,7 +694,14 @@ std::vector<Track> upcoming_tracks()
 
 void prefetch_next_track()
 {
-    prefetch_urls_for(upcoming_tracks(), 3);
+    std::vector<Track> upcoming = upcoming_tracks();
+    // Decode the next covers' dominant colours before the crossfade begins so
+    // accent + backdrop can blend both tracks instead of falling back while
+    // the incoming artwork is still loading.
+    for (const Track &t : upcoming)
+        if (!t.thumbnail_url.empty())
+            texture_info(t.thumbnail_url);
+    prefetch_urls_for(upcoming, 3);
 }
 
 
@@ -718,6 +739,10 @@ std::string stream_container_ext(const std::string &url)
     auto has = [&](const char *needle)
     { return u.find(needle) != std::string::npos; };
 
+    // VisionOS HLS audio is AAC; record/cache it with an m4a extension so
+    // mpv's stream recorder and later playback use a compatible container.
+    if (has("hls_playlist") || has("hls_variant") || has(".m3u8"))
+        return "m4a";
     if (has("mime=audio%2fmp4") || has("mime=audio/mp4"))
         return "m4a";
     if (has("mime=audio%2fmpeg") || has("mime=audio/mpeg"))
@@ -1620,6 +1645,10 @@ void begin_play_track(const Track &t, int index)
 {
     if (t.id.empty())
         return;
+    {
+        std::lock_guard<std::mutex> lock(g_play_fail_mutex);
+        g_play_fail_hint.clear();
+    }
     g_endless_waiting = false;
     stop_fade();
     // Track change invalidates the retained/preloaded video. If the page is
@@ -2157,7 +2186,7 @@ void adopt_fade_track(const Track &consumed, int consumed_index)
                                      : "";
         if (thumb_path.empty())
             thumb_path = "audio-x-generic";
-        show_notification(title, "by " + artist, thumb_path);
+        show_track_notification(title, "by " + artist, thumb_path);
     }
 }
 
@@ -2263,6 +2292,9 @@ void settle_inflight_crossfade()
 void start_manual_crossfade(const Track &t, int index,
                                    const std::string &cached_path, double seconds)
 {
+    // Manual track changes never apply the intro-jump hook; only natural
+    // end-of-track crossfades use it. Skipping tracks should start normally
+    // at 0 s.
     // Restart semantics: a second Next during a fade cancels the running one
     // and starts a fresh fade toward the newly picked track.
     stop_fade();
@@ -2280,6 +2312,7 @@ void start_manual_crossfade(const Track &t, int index,
     g_cf.track = t;
     g_cf.index = index;
     adopt_fade_track(t, index);
+    g_state.current_track_start_offset = 0.0;
 
     {
         const double volume = g_player->get_property_double("volume");
@@ -2571,6 +2604,44 @@ bool apply_audio_chain_now(bool scaletempo, bool log_chain)
 }
 
 
+// Compute (and briefly cache) the intro-jump cue for a cached incoming track.
+// Loading the sidecar and fingerprinting the file should only happen once per
+// transition, not every frame while the crossfade window approaches.
+static automix::HookFadePlan hook_fade_plan_for(const Track &track,
+                                                const std::string &src,
+                                                double crossfade_sec)
+{
+    automix::HookFadePlan empty;
+    if (!g_state.settings.skip_to_hook || track.id.empty() || src.empty() ||
+        crossfade_sec <= 0.05)
+        return empty;
+    const Settings &s = g_state.settings;
+    const std::string model =
+        s.automix_analyzer == 1 ? automix::default_beat_model_path() : std::string();
+    char cfg[128];
+    std::snprintf(cfg, sizeof(cfg), "|mode=%d|lead=%.2f|cf=%.2f|an=%d|model=%s",
+                  s.hook_overlap_mode, (double)s.hook_lead_in_sec,
+                  crossfade_sec, s.automix_analyzer, model.c_str());
+    const std::string key = track.id + "|" + src + cfg;
+
+    static std::string s_key;
+    static automix::HookFadePlan s_plan;
+    static std::chrono::steady_clock::time_point s_attempt{};
+    const auto now = std::chrono::steady_clock::now();
+    if (key != s_key ||
+        (!s_plan.active && now - s_attempt >= std::chrono::seconds(1)))
+    {
+        s_key = key;
+        s_attempt = now;
+        s_plan = automix::HookFadePlan{};
+        automix::MixAnalysis analysis;
+        if (automix::load_cached_mix_analysis(src, model, analysis))
+            s_plan = automix::plan_hook_fade(analysis, crossfade_sec,
+                                             s.hook_overlap_mode, s.hook_lead_in_sec);
+    }
+    return s_plan;
+}
+
 void maybe_start_crossfade()
 {
     // Keep mpv's legacy crossfade option in sync with the plain duration
@@ -2693,10 +2764,14 @@ void maybe_start_crossfade()
             g_cf.automix_active
                 ? automix::runtime_state_at(g_cf.mix_plan, t, user_speed)
                 : automix::reset_runtime_state(user_speed);
-        bool ramp_ok = g_fade_player->set_volume(g.incoming * g_cf.user_volume *
-                                                 mix_state.incoming_gain);
-        ramp_ok = g_player->set_volume(g.outgoing * g_cf.user_volume *
-                                       mix_state.outgoing_gain) &&
+        const double incoming_gain = g.incoming * mix_state.incoming_gain;
+        const double outgoing_gain = g.outgoing * mix_state.outgoing_gain;
+        // mpv's volume property is cubic, so convert each linear gain before
+        // writing it; otherwise the middle of the fade sags audibly low.
+        bool ramp_ok = g_fade_player->set_volume(
+            crossfade::volume_for_linear_gain(g_cf.user_volume, incoming_gain));
+        ramp_ok = g_player->set_volume(
+                      crossfade::volume_for_linear_gain(g_cf.user_volume, outgoing_gain)) &&
                   ramp_ok;
         ramp_ok = g_fade_player->set_paused(!g_state.playing.load()) && ramp_ok;
         if (!ramp_ok)
@@ -3042,6 +3117,35 @@ void maybe_start_crossfade()
     if (cf <= 0.05)
         return;
 
+    NextPick pick;
+    if (!select_next_track(false, false, pick))
+        return;
+    // crossfade only plays the next track from the local cache (the
+    // predownload worker usually has it ready): playing a resolved remote
+    // URL here would bypass the stream-recording machinery and risk the
+    // 403s of stale googlevideo links. When it isn't cached yet, the
+    // normal advance at end-of-file handles it without a fade.
+    std::string src = find_cached_audio_path(pick.track.id);
+
+    // Intro jump: if the incoming track has cached analysis with a vocal/drop
+    // target, the fade ENDS exactly at that target so the hook arrives at full
+    // volume instead of being faded in underneath the outgoing song.
+    double in_start_sec = 0.0;
+    double hook_target_sec = 0.0;
+    std::string hook_reason;
+    if (!src.empty() && g_state.settings.skip_to_hook &&
+        dur > pos && dur - pos <= cf + 0.05)
+    {
+        const automix::HookFadePlan hook = hook_fade_plan_for(pick.track, src, cf);
+        if (hook.active)
+        {
+            cf = hook.fade_sec;
+            in_start_sec = hook.in_start_sec;
+            hook_target_sec = hook.target_sec;
+            hook_reason = hook.reason;
+        }
+    }
+
     // Seeking is asynchronous: cached_time_pos can still report the pre-seek
     // position for a frame or two (more visibly on Windows, where mpv's
     // property observer and the render loop race). Starting a natural
@@ -3067,15 +3171,6 @@ void maybe_start_crossfade()
     if (pos <= 0.0 || dur - pos > cf)
         return;
 
-    NextPick pick;
-    if (!select_next_track(false, false, pick))
-        return;
-    // crossfade only plays the next track from the local cache (the
-    // predownload worker usually has it ready): playing a resolved remote
-    // URL here would bypass the stream-recording machinery and risk the
-    // 403s of stale googlevideo links. When it isn't cached yet, the
-    // normal advance at end-of-file handles it without a fade.
-    std::string src = find_cached_audio_path(pick.track.id);
     crossfade::NaturalInputs fade_inputs;
     fade_inputs.crossfade_duration = cf;
     fade_inputs.track_duration = dur;
@@ -3148,26 +3243,29 @@ void maybe_start_crossfade()
     g_cf.automix_next_id.clear();
     g_cf.pending = true;
     g_cf.start = std::chrono::steady_clock::now();
-    g_state.current_track_start_offset = 0.0;
+    g_state.current_track_start_offset = in_start_sec;
     g_state.automix_active = false;
     g_state.automix_next_title.clear();
     g_fade_deck_track_id = consumed.id;
     ensure_track_loudness_async(consumed.id, src);
     const bool af_ok = apply_audio_chain_now(false, true);
-    const bool play_ok = g_fade_player->play(src);
+    const bool play_ok = in_start_sec > 0.02
+                             ? g_fade_player->play_at(src, in_start_sec)
+                             : g_fade_player->play(src);
     {
-        char tbuf[256];
+        char tbuf[320];
         std::snprintf(tbuf, sizeof(tbuf),
                       "crossfade trigger out=%s in=%s dur=%.2f pos=%.2f cf=%.2f "
-                      "path=%s reason=\"%s\"",
+                      "path=%s reason=\"%s\" hook=\"%s\" target=%.2f in_start=%.2f",
                       g_state.crossfade_from_track.id.c_str(), consumed.id.c_str(),
                       dur, pos, cf, automix_feature ? "automix-fallback" : "plain",
-                      automix_feature ? automix_fallback_reason.c_str() : "plain crossfade");
+                      automix_feature ? automix_fallback_reason.c_str() : "plain crossfade",
+                      hook_reason.c_str(), hook_target_sec, in_start_sec);
         automix_log(tbuf);
         std::snprintf(tbuf, sizeof(tbuf),
-                      "crossfade standby load track=%s start=0.000 speed=%.3f "
+                      "crossfade standby load track=%s start=%.3f speed=%.3f "
                       "af_clean=%d speed_ok=%d af_ok=%d play_ok=%d",
-                      consumed.id.c_str(), user_speed, 1,
+                      consumed.id.c_str(), in_start_sec, user_speed, 1,
                       speed_ok ? 1 : 0, af_ok ? 1 : 0, play_ok ? 1 : 0);
         automix_log(tbuf);
     }
@@ -3327,7 +3425,7 @@ void handle_player_event(const std::string &event, MprisPlayer *mpris)
                                      ? get_cached_thumbnail_path(thumb_url)
                                      : "";
         if (thumb_path.empty()) thumb_path = "audio-x-generic";
-        show_notification(title, "by " + artist, thumb_path);
+        show_track_notification(title, "by " + artist, thumb_path);
 
         // ---- Record playback history ----
         g_history_dirty = true;
@@ -3520,13 +3618,23 @@ void handle_player_event(const std::string &event, MprisPlayer *mpris)
     } else if (event == "stop" || event.rfind("error", 0) == 0) {
         DLOG("EVENT %s", event.c_str());
         stop_fade();
+        const bool error_event = event.rfind("error", 0) == 0;
         const bool started_playing = (g_state.listen_track_id == g_state.current_track_id &&
                                       g_state.listen_seconds >= 2.0);
-        const bool load_failed = event.rfind("error", 0) == 0 &&
+        // Retry even if a predownload finished while the failed stream was
+        // loading. begin_play_track() will then pick up the cached file on the
+        // replay instead of giving up just because the cache appeared at the
+        // worst possible moment.
+        const bool cache_ready =
+            !find_cached_audio_path(g_state.current_track_id).empty();
+        const bool can_retry =
+            cache_ready ||
+            (!fetch_stream_resolution_exhausted() &&
+             fetch_stream_has_next_provider(g_state.current_track_id));
+        const bool load_failed = error_event &&
                                  !g_state.current_track_id.empty() &&
-                                 find_cached_audio_path(g_state.current_track_id).empty() &&
-                                 !started_playing;
-        if (load_failed && g_play_retry_count < 2)
+                                 !started_playing && can_retry;
+        if (load_failed && g_play_retry_count < 5)
         {
             ++g_play_retry_count;
             g_force_fresh_resolve = true;
@@ -3546,12 +3654,17 @@ void handle_player_event(const std::string &event, MprisPlayer *mpris)
                     hint = std::move(g_play_fail_hint);
                     g_play_fail_hint.clear();
                 }
+                if (hint.empty() && error_event &&
+                    !g_state.current_track_id.empty() &&
+                    !fetch_stream_has_next_provider(g_state.current_track_id))
+                    hint = "Every stream source was tried, but the final stream "
+                           "could not be loaded. Try again later.";
                 ui_notify(UiNotifyType::Warning, "Playback failed",
                           hint.empty()
                               ? (g_state.current_title.empty()
                                      ? "The stream could not be loaded. Try again in a moment."
                                      : "Couldn't play \"" + g_state.current_title +
-                                           "\". Check your connection or try again.")
+                                           "\". The stream could not be loaded; try again in a moment.")
                               : hint,
                           8.0f);
             }

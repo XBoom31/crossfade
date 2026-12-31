@@ -17,7 +17,7 @@ namespace mixsettings
 
 constexpr float kDefaultCrossfadeSec = 5.0f;
 constexpr float kMinCrossfadeSec = 1.0f;
-constexpr float kMaxCrossfadeSec = 12.0f;
+constexpr float kMaxCrossfadeSec = 20.0f;
 // Smart AutoMix always falls back to a plain crossfade. When the user turned
 // the plain crossfade off (or left it at 0 s), use this safe default.
 constexpr float kAutomixFallbackSec = 4.0f;
@@ -37,6 +37,10 @@ inline void sanitize(Settings &s)
     s.automix_max_tempo_pct = std::clamp(s.automix_max_tempo_pct, 4, 8);
     s.automix_transition_length = std::clamp(s.automix_transition_length, 0, 3);
     s.automix_analyzer = std::clamp(s.automix_analyzer, 0, 1);
+    s.hook_overlap_mode = std::clamp(s.hook_overlap_mode, 0, 1);
+    if (!std::isfinite(s.hook_lead_in_sec))
+        s.hook_lead_in_sec = 4.0f;
+    s.hook_lead_in_sec = std::clamp(s.hook_lead_in_sec, 1.0f, kMaxCrossfadeSec);
 }
 
 inline void apply_fields_from_json(Settings &s, const std::string &json)
@@ -121,6 +125,13 @@ inline void apply_fields_from_json(Settings &s, const std::string &json)
     if (has_key(json, "automix_analyzer"))
         s.automix_analyzer =
             (int)std::lround(get_float("automix_analyzer", (float)s.automix_analyzer));
+    if (has_key(json, "skip_to_hook"))
+        s.skip_to_hook = get_bool("skip_to_hook", s.skip_to_hook);
+    if (has_key(json, "hook_overlap_mode"))
+        s.hook_overlap_mode =
+            (int)std::lround(get_float("hook_overlap_mode", (float)s.hook_overlap_mode));
+    if (has_key(json, "hook_lead_in_sec"))
+        s.hook_lead_in_sec = get_float("hook_lead_in_sec", s.hook_lead_in_sec);
 
     sanitize(s);
 }
@@ -152,6 +163,19 @@ inline std::string fields_json(const Settings &s)
     out += std::to_string(std::clamp(s.automix_transition_length, 0, 3));
     out += ",\"automix_analyzer\":";
     out += std::to_string(std::clamp(s.automix_analyzer, 0, 1));
+    out += ",\"skip_to_hook\":";
+    out += bool_str(s.skip_to_hook);
+    out += ",\"hook_overlap_mode\":";
+    out += std::to_string(std::clamp(s.hook_overlap_mode, 0, 1));
+    out += ",\"hook_lead_in_sec\":";
+    {
+        char buf[32];
+        const float lead = std::isfinite(s.hook_lead_in_sec)
+                               ? std::clamp(s.hook_lead_in_sec, 1.0f, kMaxCrossfadeSec)
+                               : 4.0f;
+        std::snprintf(buf, sizeof(buf), "%.4f", (double)lead);
+        out += buf;
+    }
     return out;
 }
 

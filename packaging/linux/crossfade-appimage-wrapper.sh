@@ -21,6 +21,17 @@ if [ ! -x "$RUNTIME/deno" ] && command -v python3 >/dev/null 2>&1; then
     "$APPDIR/usr/share/crossfade/scripts/fetch-js-runtime.sh" "$RUNTIME" \
         >/dev/null 2>&1 || true
 fi
+# Auto-Sync models live in the writable config folder; fetch the pinned set
+# once on first run (400 MB, verified checksums).
+MODELS="${CROSSFADE_ALIGN_MODELS_DIR:-${P100_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/crossfade}/models}"
+if [ "${P100_SKIP_AUTOSYNC_MODELS:-0}" != "1" ] && \
+   command -v python3 >/dev/null 2>&1 && \
+   { [ ! -f "$MODELS/mms-300m-1130-forced-aligner.quantized.onnx" ] || \
+     [ ! -f "$MODELS/vocab.json" ] || \
+     [ ! -f "$MODELS/beat_this.onnx" ]; }; then
+    "$APPDIR/usr/share/crossfade/scripts/fetch-autosync-models.py" \
+        --models-dir "$MODELS" >/dev/null 2>&1 || true
+fi
 if [ -x "$VENV/bin/python" ]; then
     export P100_PYTHON="$VENV/bin/python"
     export P100_YTDLP="$VENV/bin/yt-dlp"

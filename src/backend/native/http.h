@@ -36,9 +36,19 @@ HttpResult http_post_json(const std::string &url, const std::string &body,
                           const std::vector<HttpHeader> &headers,
                           std::string &cookie_jar);
 
-// Cheap playability check for a resolved media URL: open-ended range request
-// with the same headers mpv uses, succeed on 200/206 with any body bytes.
-// Never returns or buffers the whole stream (the request asks for 2 KB).
+// Result of the cheap playability check for a resolved media URL: an
+// open-ended Range request with the same headers mpv uses. Succeed on 200/206.
+// `status` is 0 only when no HTTP response arrived (DNS/connect/timeout);
+// an HTTP refusal (for example 403) is not a network outage.
+struct ProbeResult
+{
+    bool ok = false;
+    int status = 0;
+    bool network_error = false;
+    std::string error;
+};
+
+ProbeResult probe_stream_url_detail(const std::string &url);
 bool probe_stream_url(const std::string &url);
 
 // True when the build has a TLS client (OpenSSL). The native resolver cannot

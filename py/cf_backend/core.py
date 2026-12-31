@@ -3019,7 +3019,6 @@ def get_stream_url(video_id, fresh=False):
 
     browser = os.environ.get('P100_BROWSER')
     last_error = "yt-dlp returned no URL"
-    last_url = None
     # web_music resolves in ~3 s with the account cookies and the JS solver;
     # the default cascade takes ~9 s because it walks several clients. visionos
     # is JSLess but YouTube now refuses licensed music there, so it is last.
@@ -3060,14 +3059,11 @@ def get_stream_url(video_id, fresh=False):
             _save_stream_disk()
             _clear_throttle()
             return {'url': url, 'id': video_id}
-        last_url = url
-        last_error = ("resolved URL rejected at fetch "
+        # The same open-ended Range request mpv sends was refused. Do not hand
+        # this URL to the player anyway: the C++ pipeline validates it and will
+        # advance to the next provider instead of repeating a failed stage.
+        last_error = ("stream URL rejected at fetch "
                       f"(client: {client_arg or 'yt-dlp default'})")
-    # Every client was rejected (e.g. googlevideo rate-limiting all probes).
-    # Hand over the last extraction anyway rather than erroring out: mpv may
-    # still accept it, and if not, the player's fresh-resolve retry fires.
-    if last_url:
-        return {'url': last_url, 'id': video_id}
     # "This video is only available to Music Premium members": use a public
     # upload of the same song. Cached under the requested id.
     fallback = _fallback_stream_url(video_id)
@@ -3076,6 +3072,11 @@ def get_stream_url(video_id, fresh=False):
         _save_stream_disk()
         _clear_throttle()
         return {'url': fallback, 'id': video_id}
+    # Every client was rejected or failed. A rejected URL is a refusal, not a
+    # network outage; report that explicitly so the user-facing message is not
+    # misclassified as "No internet connection".
+    if last_error.startswith("stream URL rejected at fetch"):
+        return _err(last_error, 'blocked')
     if not js_available:
         last_error = _missing_runtime_hint(last_error)
     _note_throttle(last_error)
@@ -3505,7 +3506,6 @@ def get_video_urls(video_id, fresh=False, max_height=720, fast=False):
 
     browser = os.environ.get('P100_BROWSER')
     last_error = 'yt-dlp returned no video URL'
-    last_pair = None
     client_args = []
     if _warm_client:
         client_args.append(_warm_client)
@@ -3541,13 +3541,15 @@ def get_video_urls(video_id, fresh=False, max_height=720, fast=False):
             _video_stream_cache[cache_key] = (time.time(), pair)
             _save_video_stream_disk()
             return dict(pair)
-        last_pair = pair
+        # The video URL failed mpv's exact open-ended Range probe. Do not hand
+        # it over anyway: try the next client instead, and report a refusal if
+        # all clients fail instead of making mpv reject the URL later.
         last_error = ('video URL rejected at fetch '
                       f'(client: {client_arg or "yt-dlp default"})')
-    if last_pair and not fast:
-        return last_pair
     if fast:
         return {'error': last_error, 'retry': True}
+    if last_error.startswith('video URL rejected at fetch'):
+        return {'error': last_error}
     return {'error': last_error}
 
 

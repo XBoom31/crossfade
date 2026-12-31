@@ -20,6 +20,18 @@ authoritative.
 Any future vendoring (for example QuickJS, MIT) will be listed here with its
 license text next to the source.
 
+## Downloaded model weights
+
+The installers download the following model weights from their upstream
+sources into the user's models folder; they are not stored in this repository.
+The download is skipped when valid files are already present or when
+`P100_SKIP_AUTOSYNC_MODELS=1` is set.
+
+| Model | Upstream | License |
+|---|---|---|
+| MMS-300M forced aligner (`model_quantized.onnx`) and `vocab.json` | [onnx-community/mms-300m-1130-forced-aligner-ONNX](https://huggingface.co/onnx-community/mms-300m-1130-forced-aligner-ONNX) | CC-BY-NC-4.0 |
+| Beat This! (`beat_this.onnx`, `final0` export) | [CPJKU/beat_this](https://github.com/CPJKU/beat_this) / [beatbyte model release](https://github.com/pepperonas/beatbyte/releases/tag/models-v1) | MIT |
+
 ## Contributions
 
 - **Immersive lyrics** (`src/ui/ui_lyrics_immersive.cpp`,

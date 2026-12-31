@@ -33,6 +33,9 @@ int main()
     check(s.warm_stream_resolver, "default warm resolver");
     check(s.playback_speed == 1.0f, "default speed");
     check(!s.playback_pitch_follows_speed, "default pitch correction on");
+    check(!s.skip_to_hook && s.hook_overlap_mode == 0 &&
+              std::fabs(s.hook_lead_in_sec - 4.0f) < 1e-4f,
+          "default intro jump off with 4s lead-in");
     check(!s.eq_enabled, "default eq");
     check(!s.echo_enabled, "default echo");
     check(s.echo_delay_ms == 120.0f && s.echo_mix > 0.0f, "default echo tuning");
@@ -105,10 +108,10 @@ int main()
                   std::fabs(m.crossfade_sec - 7.5f) < 1e-4f,
               "legacy crossfade enables plain only");
         m = Settings{};
-        mixsettings::apply_fields_from_json(m, "{\"crossfade_mode\":2,\"crossfade_duration\":12.36}");
+        mixsettings::apply_fields_from_json(m, "{\"crossfade_mode\":2,\"crossfade_duration\":22.36}");
         check(m.crossfade_enabled && m.automix_enabled &&
-                  std::fabs(m.crossfade_sec - 12.0f) < 1e-4f,
-              "legacy Smart AutoMix enables AutoMix + capped plain fallback");
+                  std::fabs(m.crossfade_sec - 20.0f) < 1e-4f,
+              "legacy Smart AutoMix enables AutoMix + 20s capped plain fallback");
         m = Settings{};
         mixsettings::apply_fields_from_json(m, "{\"crossfade_mode\":2,\"crossfade_duration\":0}");
         check(!m.crossfade_enabled && m.automix_enabled, "legacy AutoMix with 0s plain");
@@ -141,9 +144,25 @@ int main()
               "new mix settings JSON round-trip");
         Settings p;
         p.crossfade_enabled = true;
-        p.crossfade_sec = 12.0f;
-        check(std::fabs(mixsettings::fallback_crossfade_sec(p) - 12.0f) < 1e-4f,
-              "AutoMix fallback uses plain duration when enabled");
+        p.crossfade_sec = 20.0f;
+        check(std::fabs(mixsettings::fallback_crossfade_sec(p) - 20.0f) < 1e-4f,
+              "AutoMix fallback supports the 20s plain duration");
+
+        Settings h;
+        h.skip_to_hook = true;
+        h.hook_overlap_mode = 1;
+        h.hook_lead_in_sec = 6.5f;
+        mixsettings::apply_fields_from_json(h, "{" + mixsettings::fields_json(h) + "}");
+        check(h.skip_to_hook && h.hook_overlap_mode == 1 &&
+                  std::fabs(h.hook_lead_in_sec - 6.5f) < 1e-4f,
+              "intro-jump settings round-trip");
+        Settings h2;
+        mixsettings::apply_fields_from_json(
+            h2, "{\"skip_to_hook\":true,\"hook_overlap_mode\":9,"
+                "\"hook_lead_in_sec\":99}");
+        check(h2.skip_to_hook && h2.hook_overlap_mode == 1 &&
+                  std::fabs(h2.hook_lead_in_sec - 20.0f) < 1e-4f,
+              "intro-jump settings are sanitized");
     }
 
     if (testutil::failures == 0)

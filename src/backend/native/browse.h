@@ -74,4 +74,8 @@ bool add_playlist_items(const std::string &payload, std::string &json,
                         std::string &error);
 bool remove_playlist_items(const std::string &payload, std::string &json,
                            std::string &error);
+
+// Ask YouTube whether the stored session is still signed in. Updates the
+// shared auth session state as a side effect.
+bool verify_auth_session(bool &signed_in, std::string &error);
 } // namespace native

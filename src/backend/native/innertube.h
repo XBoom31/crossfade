@@ -38,6 +38,7 @@ struct StreamResult
 {
     bool ok = false;
     std::string url;
+    std::string hls_master_url; // set when the player response also exposes HLS
     std::string error;
     int itag = 0;
     std::string mime;
@@ -74,6 +75,15 @@ struct SessionInfo
 // Resolves one audio stream URL. Thread-safe; callers can hammer it from the
 // prefetch pool.
 StreamResult resolve_audio(const std::string &video_id);
+
+// Pick the audio-only rendition from a VISIONOS HLS master playlist (or return
+// the URL itself when it is already a media playlist). `resolve_hls_audio` does
+// network I/O; `extract_hls_audio_url` is pure and exposed for tests.
+bool resolve_hls_audio(const std::string &master_url, std::string &audio_url,
+                       std::string &error);
+void extract_hls_audio_url(const std::string &master_body,
+                           const std::string &master_url, std::string &audio_url,
+                           std::string &error);
 
 // WEB_REMIX variant that exposes the sig/n challenges instead of requiring
 // VISIONOS' plain URLs. The caller runs the Deno/EJS solver and rewrites the

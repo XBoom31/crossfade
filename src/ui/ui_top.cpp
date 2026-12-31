@@ -25,28 +25,8 @@
 #include <cstring>
 #include <thread>
 
-static std::vector<Track> filter_tracks_locally(const std::vector<Track> &tracks, const std::string &query)
-{
-    std::vector<Track> results;
-    if (tracks.empty() || query.empty())
-        return results;
-
-    std::string q_lower = query;
-    std::transform(q_lower.begin(), q_lower.end(), q_lower.begin(), ::tolower);
-    for (const auto &t : tracks)
-    {
-        std::string title_lower = t.title;
-        std::string artist_lower = t.artist;
-        std::transform(title_lower.begin(), title_lower.end(), title_lower.begin(), ::tolower);
-        std::transform(artist_lower.begin(), artist_lower.end(), artist_lower.begin(), ::tolower);
-        if (title_lower.find(q_lower) != std::string::npos ||
-            artist_lower.find(q_lower) != std::string::npos)
-            results.push_back(t);
-    }
-    return results;
-}
-
 static void on_search_edit(AppState &s, bool commit = false);
+static void enter_home_for_global_search(AppState &s);
 
 // Which buffer the search fields edit. With "Search only on Enter" this is a
 // draft that is copied into search_buffer (the displayed query) on commit.
@@ -71,8 +51,19 @@ static void reset_search_context(AppState &s)
     s.artist_search_dirty = false;
     s.artist_search_loading = false;
     s.queued_artist_search.clear();
+    s.artist_search_buffer[0] = '\0';
     std::atomic_store(&s.artist_search_results,
                       std::make_shared<const std::vector<ArtistSummary>>());
+    s.podcast_search_buffer[0] = '\0';
+    s.focus_podcast_search_requested = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(s.podcast_mutex);
+        s.podcast_search_loading = false;
+        s.podcast_search_dirty = false;
+        ++s.podcast_search_id;
+        std::atomic_store(&s.podcast_search_results,
+                          std::make_shared<const std::vector<PodcastShow>>());
+    }
     s.search_promote_id.store(-1);
     s.search_prefetch_id.store(-1);
     s.queued_search_prefetch = false;
@@ -102,16 +93,19 @@ void ui_set_search(AppState &s, const std::string &query)
     std::snprintf(s.search_buffer, sizeof(s.search_buffer), "%s", query.c_str());
     std::snprintf(s.search_draft, sizeof(s.search_draft), "%s", query.c_str());
     on_search_edit(s, true);
+    if (!query.empty() && s.current_tab != Tab::Home)
+        enter_home_for_global_search(s);
     // Recent searches and suggestion picks are explicit commits: run now.
     s_last_edit_time = 0.0;
     s_pending_search = true;
 }
 
-static void activate_tab(AppState &s, Tab tab)
+static void activate_tab(AppState &s, Tab tab, bool keep_search = false)
 {
     if (tab == Tab::Queue && s.current_tab != Tab::Queue)
         s.pre_queue_tab = s.current_tab;
-    reset_search_context(s);
+    if (!keep_search)
+        reset_search_context(s);
     s.selected_track_ids.clear();
     s.selection_context.clear();
     s.selection_anchor.clear();
@@ -172,6 +166,35 @@ static void activate_tab(AppState &s, Tab tab)
         break;
     }
     ui_history_navigate_current(s);
+}
+
+// The top-bar search is global. Switching away from another tab preserves the
+// query/draft/prefetch state; per-page local searches are separate fields.
+static void enter_home_for_global_search(AppState &s)
+{
+    if (s.current_tab == Tab::Home)
+        return;
+    // Keep the global query/draft/prefetch generation, but drop page-local
+    // search state from the tab we are leaving.
+    s.local_search_active = false;
+    s.local_search_results.clear();
+    s.artist_search_active = false;
+    s.artist_search_loading = false;
+    s.artist_search_dirty = false;
+    s.artist_search_buffer[0] = '\0';
+    std::atomic_store(&s.artist_search_results,
+                      std::make_shared<const std::vector<ArtistSummary>>());
+    s.podcast_search_buffer[0] = '\0';
+    s.focus_podcast_search_requested = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(s.podcast_mutex);
+        s.podcast_search_loading = false;
+        s.podcast_search_dirty = false;
+        ++s.podcast_search_id;
+        std::atomic_store(&s.podcast_search_results,
+                          std::make_shared<const std::vector<PodcastShow>>());
+    }
+    activate_tab(s, Tab::Home, true);
 }
 
 // Public entry point for keyboard navigation (Ctrl+1..9 and similar).
@@ -1530,17 +1553,11 @@ static void on_search_edit(AppState &state, bool commit)
     // in the prefetch slot and the visible page stays put until commit.
     ++state.search_id;
     const bool dispatch_now = commit || !state.settings.search_on_enter;
-    if (dispatch_now)
-    {
-        if (state.current_tab == Tab::Artists)
-        {
-            state.artist_search_active = state.search_buffer[0] != '\0';
-            state.artist_search_loading = state.artist_search_active;
-            std::atomic_store(&state.artist_search_results,
-                              std::make_shared<const std::vector<ArtistSummary>>());
-        }
-    }
-    else
+    // The top-bar query is global now; page-local searches have their own
+    // buffers and are never driven by this field.
+    state.local_search_active = false;
+    state.local_search_results.clear();
+    if (!dispatch_now)
     {
         // A fresh draft is not committed; a prefetch that finishes for it
         // must not replace the page on screen.
@@ -1561,6 +1578,9 @@ static void commit_search(AppState &state)
 {
     s_suggest_pending = false;
     s_suggest_suppress = true;
+
+    if (search_edit_buffer(state)[0] != '\0' && state.current_tab != Tab::Home)
+        enter_home_for_global_search(state);
 
     if (!state.settings.search_on_enter)
     {
@@ -1628,7 +1648,7 @@ static void dispatch_suggestions(AppState &state)
         return;
     s_suggest_pending = false;
     const char *edit = search_edit_buffer(state);
-    if (state.current_tab != Tab::Home || edit[0] == '\0')
+    if (edit[0] == '\0')
         return;
     state.queued_search_suggest = edit;
     state.search_suggest_dirty = true;
@@ -1648,10 +1668,6 @@ static void dispatch_search(AppState &state)
                                 : (double)tunable("search.debounce_sec");
     if ((ImGui::GetTime() - s_last_edit_time) < debounce)
         return;
-    // Only the Home results are worth prefetching; artist and podcast
-    // searches keep the visible page until Enter.
-    if (prefetch && state.current_tab != Tab::Home)
-        return;
     s_pending_search = false;
     s_pending_commit = false;
     const int current_id = state.search_id;
@@ -1660,114 +1676,56 @@ static void dispatch_search(AppState &state)
     if (prefetch && query.empty())
         return;
 
-    if (state.current_tab == Tab::Home)
+    if (query.empty())
     {
-        if (query.empty())
+        if (state.search_id == current_id)
         {
-            if (state.search_id == current_id)
-            {
-                std::atomic_store(&state.search_results,
-                                  std::make_shared<const std::vector<Track>>());
-                std::atomic_store(&state.search_album_results,
-                                  std::make_shared<const std::vector<AlbumSummary>>());
-                std::atomic_store(&state.search_artist_results,
-                                  std::make_shared<const std::vector<ArtistSummary>>());
-                std::atomic_store(&state.search_top,
-                                  std::make_shared<const TopResult>());
-                state.search_loading = false;
-                state.search_category_dirty.store(0);
-                state.current_playlist_source = PlaylistSource::HOME;
-            }
-        }
-        else
-        {
-            // Only a committed query becomes a recent search; prefetches for
-            // text the user is still editing do not.
-            if (!prefetch)
-            {
-                auto it = std::find(state.search_recent.begin(), state.search_recent.end(), query);
-                if (it != state.search_recent.end())
-                    state.search_recent.erase(it);
-                state.search_recent.insert(state.search_recent.begin(), query);
-                if (state.search_recent.size() > (size_t)tunable_int("search.recent_max"))
-                    state.search_recent.resize((size_t)tunable_int("search.recent_max"));
-                save_search_recent(state.search_recent);
-                state.search_loading = true;
-                state.search_category_dirty.store(0);
-            }
-
-            // Keep the previous results and top card on screen until the new
-            // ones land: clearing here made every pause while typing blank
-            // the page for the whole round trip. The worker publishes local
-            // and online rows together (merge_local_search_results).
-            state.queued_search = query;
-            state.queued_search_prefetch = prefetch;
-            state.search_dirty = true;
-        }
-    }
-    else if (state.current_tab == Tab::Podcasts)
-    {
-        std::lock_guard<std::recursive_mutex> lock(state.podcast_mutex);
-        if (query.empty())
-        {
-            state.podcast_search_loading = false;
-            state.podcast_search_dirty = false;
-            std::atomic_store(&state.podcast_search_results,
-                              std::make_shared<const std::vector<PodcastShow>>());
-        }
-        else
-        {
-            state.queued_podcast_search = query;
-            state.podcast_search_dirty = true;
-            state.podcast_search_loading = true;
-            ++state.podcast_search_id;
-        }
-    }
-    else if (state.current_tab == Tab::Artists)
-    {
-        if (query.empty())
-        {
-            state.artist_search_active = false;
-            state.artist_search_loading = false;
-            std::atomic_store(&state.artist_search_results,
+            std::atomic_store(&state.search_results,
+                              std::make_shared<const std::vector<Track>>());
+            std::atomic_store(&state.search_album_results,
+                              std::make_shared<const std::vector<AlbumSummary>>());
+            std::atomic_store(&state.search_artist_results,
                               std::make_shared<const std::vector<ArtistSummary>>());
+            std::atomic_store(&state.search_top,
+                              std::make_shared<const TopResult>());
+            state.search_loading = false;
+            state.search_category_dirty.store(0);
+            if (state.current_tab == Tab::Home)
+                state.current_playlist_source = PlaylistSource::HOME;
         }
-        else
-        {
-            state.queued_artist_search = query;
-            state.artist_search_dirty = true;
-            state.artist_search_active = true;
-            state.artist_search_loading = true;
-        }
+        return;
     }
-    else if (state.current_tab == Tab::Downloads ||
-             state.current_tab == Tab::Liked ||
-             state.current_tab == Tab::Playlists)
-    {
-        if (query.empty())
-        {
-            state.local_search_active = false;
-            state.local_search_results.clear();
-        }
-        else
-        {
-            const std::vector<Track> *source = nullptr;
-            if (state.current_tab == Tab::Downloads)
-                source = &state.downloaded_tracks;
-            else if (state.current_tab == Tab::Liked)
-                source = &state.liked_tracks;
-            else if (state.selected_playlist_index >= 0 &&
-                     state.selected_playlist_index < (int)state.playlists.size())
-                source = &state.playlists[state.selected_playlist_index].tracks;
 
-            if (source)
-            {
-                state.local_search_results = filter_tracks_locally(*source, query);
-                state.local_search_active = true;
-                state.local_search_tab = state.current_tab;
-            }
-        }
+    // Global search always shows its results on Home. With "Search only on
+    // Enter", background prefetching happens while staying on the current
+    // page; Enter commits and switches to Home. Otherwise switch as soon as
+    // the debounced query is dispatched. Page-local searches (Downloads,
+    // Playlists, Podcasts, Artists) have separate fields and are untouched.
+    if (!prefetch && state.current_tab != Tab::Home)
+        enter_home_for_global_search(state);
+
+    // Only a committed/visible query becomes a recent search; prefetches for
+    // text the user is still editing do not.
+    if (!prefetch)
+    {
+        auto it = std::find(state.search_recent.begin(), state.search_recent.end(), query);
+        if (it != state.search_recent.end())
+            state.search_recent.erase(it);
+        state.search_recent.insert(state.search_recent.begin(), query);
+        if (state.search_recent.size() > (size_t)tunable_int("search.recent_max"))
+            state.search_recent.resize((size_t)tunable_int("search.recent_max"));
+        save_search_recent(state.search_recent);
+        state.search_loading = true;
+        state.search_category_dirty.store(0);
     }
+
+    // Keep the previous results and top card on screen until the new ones
+    // land: clearing here made every pause while typing blank the page for
+    // the whole round trip. The worker publishes local and online rows
+    // together (merge_local_search_results).
+    state.queued_search = query;
+    state.queued_search_prefetch = prefetch;
+    state.search_dirty = true;
 }
 
 // Fixed-slot Back / Forward button: subtle 28px circular icon button with a
@@ -1932,8 +1890,6 @@ static void prepare_search_suggestions(AppState &state, ImVec2 field_min, ImVec2
     s_suggest_has_query = false;
     s_suggest_has_item = false;
     s_suggest_field_active = search_active;
-    if (state.current_tab != Tab::Home)
-        return;
 
     const UiMetrics &m = ui_m();
     const std::string query(search_edit_buffer(state));
@@ -2667,7 +2623,8 @@ void draw_content_header(AppState &state)
                                   std::make_shared<const std::vector<Track>>());
                 s_pending_search = false;
                 s_last_edit_time = 0.0;
-                state.current_playlist_source = PlaylistSource::HOME;
+                if (state.current_tab == Tab::Home)
+                    state.current_playlist_source = PlaylistSource::HOME;
             }
         }
 

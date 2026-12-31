@@ -1205,21 +1205,17 @@ void texture_cache_end_frame()
                 palette_cache.erase(base);
             }
         };
-        // Prefer textures not referenced by the frame just submitted. If the
-        // visible set itself exceeds the budget, allow trimming current ones
-        // too so the configured cap is honored.
+        // Never evict a texture referenced by the frame just submitted.
+        // Evicting current covers deleted their GL textures after the swap,
+        // so the next frame lost the image and had to decode/re-upload it —
+        // visible covers and comment avatars flashed whenever the visible
+        // set came close to the budget. Let the cache exceed the cap until
+        // those textures become unused; they are evicted on later frames.
         for (const Candidate &c : candidates)
         {
             if (texture_cache_bytes <= budget)
                 break;
             if (!c.current)
-                evict(c);
-        }
-        for (const Candidate &c : candidates)
-        {
-            if (texture_cache_bytes <= budget)
-                break;
-            if (c.current)
                 evict(c);
         }
     }

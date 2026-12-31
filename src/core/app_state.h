@@ -339,6 +339,11 @@ struct AppState
     std::vector<Track> local_search_results;
     bool local_search_active = false;
     Tab local_search_tab = Tab::Home; // which tab the local filter belongs to
+    // Page-local searches. The top-bar search is always global; pages that
+    // search their own content keep a separate field and buffer.
+    char artist_search_buffer[512] = "";
+    char podcast_search_buffer[512] = "";
+    bool focus_podcast_search_requested = false;
 
     // Status / errors
     std::string status_text = "Loading...";
@@ -406,6 +411,16 @@ struct AppState
     // Outgoing track snapshot, captured when a crossfade starts. The lyrics
     // panel keeps showing this track (and its lyrics) until the midpoint.
     Track crossfade_from_track;
+    // Shared visual colour morph for accent + ambient backdrop. Populated once
+    // per frame from both tracks' cover colours so both effects follow the
+    // same crossfade progress without falling back to the default accent while
+    // the incoming cover is still decoding.
+    bool crossfade_color_active = false;
+    bool crossfade_color_to_ready = false;
+    bool crossfade_color_to_accent = false;
+    float crossfade_color_mix = 0.0f;
+    ImVec4 crossfade_color_from = ImVec4(0.43f, 0.70f, 0.81f, 1.0f);
+    ImVec4 crossfade_color_to = ImVec4(0.43f, 0.70f, 0.81f, 1.0f);
     // UI volume edits are applied by the main loop so they update both
     // players during a crossfade. -1 means no pending change.
     int volume_request = -1;

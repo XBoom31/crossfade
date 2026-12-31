@@ -437,6 +437,12 @@ def _sync_response_cookies(path, set_cookies, sent_cookie=""):
             pass
 
 
+def _auth_readonly():
+    """True inside backend children: the native session manager is the only writer."""
+    return os.environ.get("P100_AUTH_READONLY", "").strip().lower() in (
+        "1", "true", "yes", "on")
+
+
 def _response_set_cookies(response):
     out = []
     raw = getattr(response, "raw", None)
@@ -522,7 +528,7 @@ def _install_cookie_sync(path):
                         sent_cookie = updated["cookie"]
                         used_auth = True
             response = _SYNC_INNER(self, method, url, *args, **kwargs)
-            if used_auth:
+            if used_auth and not _auth_readonly():
                 try:
                     rotated = _response_set_cookies(response)
                     if rotated:
@@ -564,10 +570,11 @@ def prepare_runtime_auth(path=None):
         cookies = runtime
     else:
         cookies = dict(base_cookies)
-        try:
-            _write_runtime_cookies(path, signature, cookies)
-        except Exception:
-            pass
+        if not _auth_readonly():
+            try:
+                _write_runtime_cookies(path, signature, cookies)
+            except Exception:
+                pass
     if not has_secure_cookie(cookies):
         return path
     headers = build_browser_headers(cookies, ua=data.get("user-agent"))

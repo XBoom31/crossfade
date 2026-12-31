@@ -521,6 +521,8 @@ install(PROGRAMS scripts/bootstrap-venv.sh
     DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/scripts)
 install(PROGRAMS scripts/fetch-js-runtime.sh
     DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/scripts)
+install(PROGRAMS scripts/fetch-autosync-models.py
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/crossfade/scripts)
 
 # ---- Party mode unit tests (off by default; ./mk stays unchanged) ----
 option(CROSSFADE_BUILD_TESTS "Build crossfade unit tests" ON)
@@ -570,6 +572,10 @@ if(CROSSFADE_BUILD_TESTS)
     if(WIN32)
         target_link_libraries(test_party_util bcrypt)
     endif()
+
+    add_executable(test_auth_store tests/test_auth_store.cpp)
+    p100_test(test_auth_store)
+    add_test(NAME auth_store COMMAND test_auth_store)
 
     add_executable(test_crossfade tests/test_crossfade.cpp
         src/playback/crossfade.cpp src/core/tunables.cpp src/data/paths.cpp)

@@ -46,16 +46,32 @@ bool should_start_natural(const NaturalInputs &in)
 Gains gains(double progress)
 {
     const double t = std::clamp(progress, 0.0, 1.0);
-    // Humans hear loudness roughly as amplitude^0.6 (Stevens' law), so an
-    // equal-gain ramp sounds like it is over after ~1/3 of its length. Raising
-    // the incoming gain to t^(1/0.6) makes its perceived level rise linearly
-    // across the whole fade. The outgoing gain is the constant-power
-    // complement (in^2 + out^2 == 1), so the two tracks' powers sum to one and
-    // the overall level doesn't sag in the middle.
+    // Symmetric equal-power blend: each track contributes half the power at
+    // the midpoint (-3 dB each), so both are equally present for the middle
+    // of the fade while the combined level stays constant.
+    constexpr double kHalfPi = 1.57079632679489661923;
+    const double angle = t * kHalfPi;
     Gains g;
-    g.incoming = std::pow(t, 1.0 / 0.6);
-    g.outgoing = std::sqrt(std::max(0.0, 1.0 - g.incoming * g.incoming));
+    g.incoming = std::sin(angle);
+    g.outgoing = std::cos(angle);
     return g;
+}
+
+double linear_gain_for_volume(double mpv_volume)
+{
+    if (!(mpv_volume > 0.0))
+        return 0.0;
+    const double v = mpv_volume / 100.0;
+    return v * v * v;
+}
+
+double volume_for_linear_gain(double user_volume, double linear_gain)
+{
+    if (!(user_volume > 0.0) || !(linear_gain > 0.0))
+        return 0.0;
+    // mpv applies (volume/100)^3; cbrt(gain) compensates so the audible
+    // amplitude is exactly user_gain * linear_gain.
+    return user_volume * std::cbrt(linear_gain);
 }
 
 std::string audio_filter_base(const Settings &s, const std::string &extra_chain)

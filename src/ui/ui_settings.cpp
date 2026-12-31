@@ -1905,6 +1905,27 @@ static bool settings_slider_row(const char *id, const char *label, float *value,
     return released || kb.adjust != 0;
 }
 
+// Tunable-backed variant of settings_slider_row. The custom row only mutates
+// its value during active drag frames and reports release separately, so a
+// local copy initialized from the tunable would be discarded before release.
+// Publish each drag frame through tunables_set so the change takes effect
+// live, and persist once the interaction settles.
+static bool settings_tunable_slider_row(
+    const char *id, const char *key, const char *label, float lo, float hi,
+    const char *value_fmt, const char *help,
+    const std::function<std::string(float)> &value_text = {})
+{
+    const float before = tunable(key);
+    float value = before;
+    const bool released = settings_slider_row(id, label, &value, lo, hi,
+                                              value_fmt, help, value_text);
+    if (std::fabs(value - before) > 1e-6f)
+        tunables_set(key, value);
+    if (released)
+        tunables_save_if_dirty();
+    return released;
+}
+
 static bool settings_slider_int_row(const char *id, const char *label, int *value,
                                     int lo, int hi, const char *value_fmt,
                                     const char *help,
@@ -2951,9 +2972,9 @@ void draw_settings_panel(AppState &state)
                    "Voice diarization models (optional)",
                    s_model_status.embed_model.empty() ? s_model_status.seg_model
                                                       : s_model_status.embed_model);
-        settings_help("Place an MMS/wav2vec2 CTC ONNX model + vocab.json in this folder, plus "
-                      "optional MDX-Net vocal/karaoke ONNX models with matching .onnx.json metadata. "
-                      "No models are bundled or downloaded by the app.");
+        settings_help("Installers fetch the MMS/wav2vec2 CTC aligner, vocab.json and beat model "
+                      "here automatically; optional MDX-Net vocal/karaoke ONNX models with matching "
+                      ".onnx.json metadata can still be placed in this folder manually.");
         if (ui_ghost_button("Open models folder", ImVec2(180.0f * m.layout_scale, m.control_h)))
             diagnostics::open_folder(models_dir);
 
@@ -3203,8 +3224,8 @@ void draw_settings_panel(AppState &state)
                                 "Plain crossfade bypasses AutoMix planning, analysis caches, tempo filters and bass-swap EQ."))
             save = true;
         if (settings_slider_row("##crossfade", "crossfade length",
-                                &state.settings.crossfade_sec, 1.0f, 12.0f, "%.1f s",
-                                "Length of the plain end-of-track blend. Also used as the AutoMix fallback duration; "
+                                &state.settings.crossfade_sec, 1.0f, 20.0f, "%.1f s",
+                                "Length of the plain end-of-track blend (up to 20 s). Also used as the AutoMix fallback duration; "
                                 "if Plain crossfade is off, Smart AutoMix falls back to 4.0 s.",
                                 [](float v) { return std::to_string(v).substr(0, 4) + " s"; }))
             save = true;
@@ -3277,10 +3298,9 @@ void draw_settings_panel(AppState &state)
         }
         if (state.settings.volume_normalization)
         {
-            float target_lufs = tunable("playback.normalize_i");
-            if (settings_slider_row(
-                    "##loud_target", "Target loudness", &target_lufs, -23.0f, -10.0f,
-                    "%.1f LUFS",
+            if (settings_tunable_slider_row(
+                    "##loud_target", "playback.normalize_i", "Target loudness",
+                    -23.0f, -10.0f, "%.1f LUFS",
                     "Measured EBU R128 integrated loudness target. Streaming services "
                     "commonly use about -14 LUFS; ReplayGain uses about -18 LUFS.",
                     [](float v) {
@@ -3288,15 +3308,10 @@ void draw_settings_panel(AppState &state)
                         std::snprintf(buf, sizeof(buf), "%.1f LUFS", (double)v);
                         return std::string(buf);
                     }))
-            {
-                tunables_set("playback.normalize_i", target_lufs);
-                tunables_save_if_dirty();
                 save = true;
-            }
-            float ceiling = tunable("playback.normalize_tp");
-            if (settings_slider_row(
-                    "##loud_peak", "True-peak ceiling", &ceiling, -6.0f, -0.1f,
-                    "%.1f dBTP",
+            if (settings_tunable_slider_row(
+                    "##loud_peak", "playback.normalize_tp", "True-peak ceiling",
+                    -6.0f, -0.1f, "%.1f dBTP",
                     "Gain is reduced when needed so the measured true peak stays "
                     "under this ceiling. Typical streaming targets are -1 to -2 dBTP.",
                     [](float v) {
@@ -3304,11 +3319,7 @@ void draw_settings_panel(AppState &state)
                         std::snprintf(buf, sizeof(buf), "%.1f dBTP", (double)v);
                         return std::string(buf);
                     }))
-            {
-                tunables_set("playback.normalize_tp", ceiling);
-                tunables_save_if_dirty();
                 save = true;
-            }
             if (!loudness::ffmpeg_available())
                 settings_help("ffmpeg was not found, so tracks cannot be measured yet. "
                               "Install ffmpeg (or bundle ffmpeg.exe) and restart crossfade.");
@@ -3335,6 +3346,29 @@ void draw_settings_panel(AppState &state)
                                 &state.settings.skip_silence,
                                 "Trim a silent intro so the first note starts immediately. Leaves a short breath of silence so the attack is never clipped."))
             save = true;
+        if (settings_toggle_row("##skip_to_hook", "Jump to vocals / drop",
+                                &state.settings.skip_to_hook,
+                                "At natural end-of-track crossfades, skip the next track's intro and land the fade on its first vocal or first significant energy drop. Manual Next/Previous/track changes always start normally. Uses cached track analysis; falls back to a normal start until it is ready."))
+            save = true;
+        if (state.settings.skip_to_hook)
+        {
+            static const char *hook_modes[] = {"Full crossfade", "Short lead-in"};
+            int hook_mode = std::clamp(state.settings.hook_overlap_mode, 0, 1);
+            settings_row_label("Hook blend", hook_modes[hook_mode],
+                               "Full crossfade uses the configured crossfade length ending at the hook; Short lead-in finishes the blend closer to it.");
+            ImGui::SetNextItemWidth(field_w);
+            if (settings_combo("##hook_mode", &hook_mode, hook_modes, 2))
+            {
+                state.settings.hook_overlap_mode = hook_mode;
+                save = true;
+            }
+            if (hook_mode == 1 &&
+                settings_slider_row("##hook_lead_in", "Hook lead-in",
+                                    &state.settings.hook_lead_in_sec, 1.0f, 20.0f, "%.1f s",
+                                    "Overlap window ending at the vocal/drop. Shorter values jump closer to the hook."))
+                save = true;
+            settings_help("The crossfade ends exactly at the detected vocal or drop, so the hook arrives at full volume. Only natural end-of-track transitions jump; manual skips start at the beginning. Short lead-in starts closer to the hook; full crossfade keeps the normal overlap length.");
+        }
         if (settings_toggle_row("##audio_exclusive", "Exclusive audio output",
                                 &state.settings.audio_exclusive,
                                 "Ask the audio backend for exclusive output and disable overlapping blends. If the backend does not support exclusive mode, playback still uses the normal output."))
@@ -3554,7 +3588,7 @@ void draw_settings_panel(AppState &state)
         ImGui::Dummy(ImVec2(0.0f, m.space_2));
         if (settings_toggle_row("##notifications", "Desktop notifications",
                                 &state.settings.show_notifications,
-                                "Show a toast when the track changes."))
+                                "Show a toast when the track changes while the window is hidden or minimized."))
             save = true;
         if (settings_toggle_row("##endless", "Endless music",
                                 &state.settings.endless_radio,

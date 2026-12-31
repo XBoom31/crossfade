@@ -185,14 +185,21 @@ HttpResult http_get(const std::string &url, const std::vector<HttpHeader> &heade
     return out;
 }
 
-bool probe_stream_url(const std::string &url)
+ProbeResult probe_stream_url_detail(const std::string &url)
 {
+    ProbeResult out;
     Url u;
     if (!split_url(url, u))
-        return false;
+    {
+        out.error = "bad url";
+        return out;
+    }
 #if !defined(P100_HAVE_OPENSSL)
     if (u.scheme == "https")
-        return false;
+    {
+        out.error = "no TLS client in this build";
+        return out;
+    }
 #endif
     // Dedicated short-timeout client: a probe must never hold up the
     // foreground play path or inherit a stale keep-alive socket from another
@@ -204,13 +211,39 @@ bool probe_stream_url(const std::string &url)
     cli.set_write_timeout(6, 0);
     cli.set_follow_location(true);
     httplib::Headers headers;
-    headers.emplace("Range", "bytes=0-2047");
+    // Match mpv/FFmpeg's initial open: an open-ended Range. Some googlevideo
+    // clients (VISIONOS/ANDROID_VR) answer a bounded range with 206 but reject
+    // this exact request with 403, so a bounded probe gives false positives.
+    headers.emplace("Range", "bytes=0-");
     headers.emplace("User-Agent",
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
     headers.emplace("Referer", "https://www.youtube.com/");
-    auto res = cli.Get(u.path.c_str(), headers);
-    return res && (res->status == 206 || res->status == 200) && !res->body.empty();
+    // Only the response headers matter: abort before downloading the stream.
+    auto res = cli.Get(u.path.c_str(), headers,
+                       [&](const httplib::Response &response) {
+                           out.status = response.status;
+                           return false;
+                       },
+                       [](const char *, size_t) { return true; });
+    out.ok = (out.status == 206 || out.status == 200);
+    if (out.ok)
+        return out;
+    if (out.status > 0)
+    {
+        out.error = "HTTP " + std::to_string(out.status);
+        return out;
+    }
+    out.network_error = true;
+    out.error = res ? "request failed" : httplib::to_string(res.error());
+    if (out.error.empty())
+        out.error = "request failed";
+    return out;
+}
+
+bool probe_stream_url(const std::string &url)
+{
+    return probe_stream_url_detail(url).ok;
 }
 
 HttpResult http_post_json(const std::string &url, const std::string &body,

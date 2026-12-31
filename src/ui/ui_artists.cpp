@@ -746,6 +746,37 @@ void draw_artists_panel(AppState &state)
         (float)(anim.now - anim.start) < ui_anim_delay(1.0f) + ui_anim_duration(0.9f))
         ui_anim_request();
 
+    // Page-local artist search; the global header field searches music.
+    {
+        const float field_w = std::min(
+            380.0f * m.layout_scale,
+            std::max(120.0f, ImGui::GetContentRegionAvail().x));
+        const bool edited = ui_filter_field(
+            "##artist_search_field", "Search artists\xE2\x80\xA6",
+            state.artist_search_buffer, sizeof(state.artist_search_buffer),
+            field_w);
+        if (edited)
+        {
+            const bool has_query = state.artist_search_buffer[0] != '\0';
+            ++state.search_id;
+            state.artist_search_active = has_query;
+            state.artist_search_loading = has_query;
+            std::atomic_store(&state.artist_search_results,
+                              std::make_shared<const std::vector<ArtistSummary>>());
+            if (has_query)
+            {
+                state.queued_artist_search = state.artist_search_buffer;
+                state.artist_search_dirty = true;
+            }
+            else
+            {
+                state.artist_search_dirty = false;
+            }
+            state.repaint_requested = true;
+        }
+        ImGui::Dummy(ImVec2(0.0f, m.space_3));
+    }
+
     {
         const ImVec2 p = ImGui::GetCursorPos();
         const float t = anim.stagger(0.0f, 0.45f);
@@ -772,7 +803,7 @@ void draw_artists_panel(AppState &state)
             ui_searching_state(
                 UiIcon::Artist, "Searching artists",
                 jokes::pick("searching|artists_page|" +
-                                std::string(state.search_buffer) + "|" +
+                                std::string(state.artist_search_buffer) + "|" +
                                 std::to_string(ui_page_epoch()),
                             "searching", jokes::kSearchingLines)
                     .c_str());
@@ -780,7 +811,7 @@ void draw_artists_panel(AppState &state)
             ui_empty_state(
                 UiIcon::Search, "No artists found",
                 jokes::pick("empty|artists_search|" +
-                                std::string(state.search_buffer) + "|" +
+                                std::string(state.artist_search_buffer) + "|" +
                                 std::to_string(ui_page_epoch()),
                             "empty_artists", jokes::kEmptyArtists)
                     .c_str());

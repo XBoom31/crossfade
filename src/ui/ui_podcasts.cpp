@@ -271,8 +271,16 @@ void load_show(AppState &state, const PodcastShow &show)
 {
     if (show.browse_id.empty())
         return;
-    if (state.search_buffer[0] != '\0')
-        ui_reset_search(state);
+    if (state.podcast_search_buffer[0] != '\0')
+    {
+        state.podcast_search_buffer[0] = '\0';
+        std::lock_guard<std::recursive_mutex> lock(state.podcast_mutex);
+        state.podcast_search_loading = false;
+        state.podcast_search_dirty = false;
+        ++state.podcast_search_id;
+        std::atomic_store(&state.podcast_search_results,
+                          std::make_shared<const std::vector<PodcastShow>>());
+    }
     // Downloads may not have been scanned yet when a show is opened straight
     // from the Podcasts tab. Snapshot them before the worker starts so it
     // never reads state.downloaded_tracks concurrently.
@@ -502,7 +510,7 @@ void draw_podcasts_panel(AppState &state)
     std::lock_guard<std::recursive_mutex> state_lock(state.podcast_mutex);
     const UiMetrics &m = ui_m();
     const float width = std::min(1080.0f * m.layout_scale, ImGui::GetContentRegionAvail().x);
-    const bool searching = state.search_buffer[0] != '\0';
+    const bool searching = state.podcast_search_buffer[0] != '\0';
     const double now = ImGui::GetTime();
 
     // Page / show / query clocks keep the intro motion local to the thing that
@@ -525,9 +533,9 @@ void draw_podcasts_panel(AppState &state)
         s_show_id = state.podcast_selected.browse_id;
         s_show_start = now;
     }
-    if (s_query != state.search_buffer)
+    if (s_query != state.podcast_search_buffer)
     {
-        s_query = state.search_buffer;
+        s_query = state.podcast_search_buffer;
         s_search_start = now;
     }
     s_epoch = ui_page_epoch();
@@ -536,12 +544,51 @@ void draw_podcasts_panel(AppState &state)
 
     load_podcast_library(state);
 
+    // Page-local podcast search. The global header search is reserved for
+    // music everywhere in the app.
+    {
+        const float field_w = std::min(
+            380.0f * m.layout_scale,
+            std::max(120.0f, ImGui::GetContentRegionAvail().x));
+        if (state.focus_podcast_search_requested)
+        {
+            ImGui::SetKeyboardFocusHere();
+            state.focus_podcast_search_requested = false;
+        }
+        const bool edited = ui_filter_field(
+            "##podcast_search_field", "Search podcasts\xE2\x80\xA6",
+            state.podcast_search_buffer, sizeof(state.podcast_search_buffer),
+            field_w);
+        if (edited)
+        {
+            const std::string query(state.podcast_search_buffer);
+            std::lock_guard<std::recursive_mutex> lock(state.podcast_mutex);
+            if (query.empty())
+            {
+                state.podcast_search_loading = false;
+                state.podcast_search_dirty = false;
+                ++state.podcast_search_id;
+                std::atomic_store(&state.podcast_search_results,
+                                  std::make_shared<const std::vector<PodcastShow>>());
+            }
+            else
+            {
+                state.queued_podcast_search = query;
+                state.podcast_search_dirty = true;
+                state.podcast_search_loading = true;
+                ++state.podcast_search_id;
+            }
+            state.repaint_requested = true;
+        }
+        ImGui::Dummy(ImVec2(0.0f, m.space_3));
+    }
+
     if (searching)
     {
         auto results = std::atomic_load(&state.podcast_search_results);
         const int count = results ? (int)results->size() : 0;
         const std::string art = (results && !results->empty()) ? results->front().thumbnail_url : "";
-        std::string subtitle = "Results for \"" + std::string(state.search_buffer) + "\"";
+        std::string subtitle = "Results for \"" + std::string(state.podcast_search_buffer) + "\"";
         std::vector<std::string> chips;
         chips.push_back(state.podcast_search_loading
                             ? "SEARCHING"
@@ -554,12 +601,16 @@ void draw_podcasts_panel(AppState &state)
                                          UiIcon::Podcast, chips, actions, s_search_start, now);
         if (clicked == 0)
         {
-            ui_reset_search(state);
+            state.podcast_search_buffer[0] = '\0';
+            state.podcast_search_loading = false;
+            state.podcast_search_dirty = false;
+            ++state.podcast_search_id;
             std::atomic_store(&state.podcast_search_results,
                               std::make_shared<const std::vector<PodcastShow>>());
+            state.repaint_requested = true;
         }
         else if (clicked == 1)
-            state.focus_search_requested = true;
+            state.focus_podcast_search_requested = true;
 
         ImGui::Dummy(ImVec2(0.0f, m.space_2));
         if (state.podcast_search_loading)
@@ -567,7 +618,7 @@ void draw_podcasts_panel(AppState &state)
             ImGui::TextColored(
                 ui_c().text_muted, "%s",
                 jokes::pick("searching|podcasts_text|" +
-                                std::string(state.search_buffer) + "|" +
+                                std::string(state.podcast_search_buffer) + "|" +
                                 std::to_string(ui_page_epoch()),
                             "searching", jokes::kSearchingLines)
                     .c_str());
@@ -579,7 +630,7 @@ void draw_podcasts_panel(AppState &state)
             ui_empty_state(
                 UiIcon::Podcast, "No podcasts found",
                 jokes::pick("empty|podcast_search|" +
-                                std::string(state.search_buffer) + "|" +
+                                std::string(state.podcast_search_buffer) + "|" +
                                 std::to_string(ui_page_epoch()),
                             "empty_podcasts", jokes::kEmptyPodcasts)
                     .c_str());
@@ -753,7 +804,7 @@ void draw_podcasts_panel(AppState &state)
                     "page_podcasts", jokes::kPodcastsTaglines),
         "YOUR LIBRARY", featured, UiIcon::Podcast, chips, actions, s_start, now);
     if (clicked == 0)
-        state.focus_search_requested = true;
+        state.focus_podcast_search_requested = true;
     else if (clicked == 1)
     {
         state.podcast_library_loaded = false;

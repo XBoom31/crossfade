@@ -1,4 +1,5 @@
 #include "ytdlp.h"
+#include "backend/native/innertube.h"
 #include "test_util.h"
 using testutil::check;
 
@@ -410,6 +411,45 @@ int main()
         check(playlists[0].count == 1000000000, "huge count clamped");
         check(playlists[1].count == 0, "non-numeric count becomes zero");
         check(playlists[2].count == 42, "numeric count parses");
+    }
+
+    {
+        // VisionOS HLS master: prefer the normal AAC group (234) over the
+        // first low-bitrate audio rendition, and resolve relative URIs.
+        const std::string master =
+            "#EXTM3U\r\n"
+            "#EXT-X-MEDIA:URI=\"audio/low.m3u8\",TYPE=AUDIO,GROUP-ID=\"233\","
+            "NAME=\"Default\",DEFAULT=YES\r\n"
+            "#EXT-X-MEDIA:URI=\"audio/main.m3u8?x=1&y=2\",TYPE=AUDIO,GROUP-ID=\"234\","
+            "NAME=\"Default\",DEFAULT=YES\r\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=227469,AUDIO=\"234\"\r\n"
+            "video/main.m3u8\r\n";
+        std::string audio, error;
+        native::extract_hls_audio_url(
+            master, "https://manifest.googlevideo.com/api/manifest/hls_variant/id/x",
+            audio, error);
+        check(error.empty(), "HLS master parses");
+        check(audio == "https://manifest.googlevideo.com/api/manifest/hls_variant/id/audio/main.m3u8?x=1&y=2",
+              "HLS picks group 234 and resolves relative URI");
+
+        const std::string abs =
+            "#EXTM3U\r\n"
+            "#EXT-X-MEDIA:TYPE=AUDIO,URI=\"https://media.example/a.m3u8\",GROUP-ID=\"1\"\r\n";
+        native::extract_hls_audio_url(abs, "https://manifest.example/master", audio, error);
+        check(audio == "https://media.example/a.m3u8", "HLS keeps absolute audio URI");
+
+        const std::string media =
+            "#EXTM3U\r\n#EXT-X-TARGETDURATION:10\r\n#EXTINF:10,\r\nseg0.m4s\r\n";
+        native::extract_hls_audio_url(media, "https://media.example/audio.m3u8",
+                                      audio, error);
+        check(audio == "https://media.example/audio.m3u8",
+              "HLS media playlist is already the audio rendition");
+
+        native::extract_hls_audio_url(
+            "#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=1\r\nv.m3u8\r\n",
+            "https://media.example/master.m3u8", audio, error);
+        check(audio.empty() && !error.empty(),
+              "HLS master without audio rendition reports an error");
     }
 
     if (testutil::failures == 0)

@@ -153,7 +153,35 @@ std::string default_models_dir()
     if (const char *env = std::getenv("P100_ALIGN_MODELS_DIR"))
         if (*env)
             return env;
-    return p100_config_path("models");
+    auto has_required_models = [](const std::string &dir) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec))
+            return false;
+        bool vocab = false, onnx = false;
+        for (const auto &it : std::filesystem::directory_iterator(dir, ec))
+        {
+            if (ec || !it.is_regular_file(ec))
+                continue;
+            const std::string name = it.path().filename().string();
+            if (name == "vocab.json")
+                vocab = true;
+            else if (it.path().extension() == ".onnx")
+                onnx = true;
+        }
+        return vocab && onnx;
+    };
+    const std::string configured = p100_config_path("models");
+    if (has_required_models(configured))
+        return configured;
+#ifndef P100_WINDOWS
+    // deb/rpm installers provision models into the read-only share directory;
+    // the per-user config folder still wins when the user has placed models
+    // there (or overrides the path above).
+    const std::string shared = p100_share_dir() + "/models";
+    if (has_required_models(shared))
+        return shared;
+#endif
+    return configured;
 }
 
 std::string alignment_cache_path(const std::string &cache_dir, const std::string &key)

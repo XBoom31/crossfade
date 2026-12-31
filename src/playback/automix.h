@@ -205,4 +205,30 @@ RuntimeMixState runtime_state_at(const TransitionPlan &plan, double progress,
                                  double user_speed);
 RuntimeMixState reset_runtime_state(double user_speed = 1.0);
 
+// Intro-jump support for plain crossfade. The target is the moment the next
+// track's first vocal or first significant energy drop begins; the crossfade
+// is timed to END there so the hook arrives at full volume.
+struct HookTarget
+{
+    bool found = false;
+    bool vocal = false;
+    double target_sec = 0.0;
+    std::string reason;
+};
+HookTarget find_hook_target(const MixAnalysis &analysis);
+
+struct HookFadePlan
+{
+    bool active = false;
+    bool vocal = false;
+    double target_sec = 0.0;
+    double in_start_sec = 0.0; // where the incoming track starts
+    double fade_sec = 0.0;     // effective overlap ending at target_sec
+    std::string reason;
+};
+// overlap_mode: 0 = full configured crossfade ending at the hook,
+//               1 = shorter hook_lead_in_sec ending at the hook.
+HookFadePlan plan_hook_fade(const MixAnalysis &analysis, double crossfade_sec,
+                            int overlap_mode, double lead_in_sec);
+
 } // namespace automix

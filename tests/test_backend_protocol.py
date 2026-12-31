@@ -91,6 +91,7 @@ def main():
               "Requested format is not available"),
           "a missing runtime is explained to the user")
 
+    real_get_stream_url = core.get_stream_url
     core.get_home_tracks = lambda yt, limit=40: [{"id": "home", "limit": limit}]
     core.search_tracks = lambda yt, query, limit=20: [{"id": "s", "q": query}]
     core.search_all = lambda yt, query, limit=20: {
@@ -191,6 +192,88 @@ def main():
     check(core._classify_error("auth failed") == "auth", "auth classifier")
     check(core._classify_error("connection reset") == "network", "network classifier")
     check(core._classify_error("boom") == "backend", "backend classifier")
+
+    # Stream probe must mimic mpv's open-ended Range request, not a bounded
+    # probe byte range (VisionOS accepts bounded ranges and rejects this one).
+    seen_ranges = []
+
+    class ProbeResponse:
+        def __init__(self):
+            self.closed = False
+
+        def read(self, n=-1):
+            return b"x" * min(n if n and n > 0 else 1, 2048)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def probe_urlopen(req, timeout=None):
+        seen_ranges.append(req.get_header("Range"))
+        return ProbeResponse()
+
+    saved_open = core.urllib.request.urlopen
+    core.urllib.request.urlopen = probe_urlopen
+    try:
+        check(core._url_playable("https://media.example/a", timeout=1, attempts=1),
+              "open-range probe accepts 2xx")
+        check(seen_ranges == ["bytes=0-"],
+              "probe sends open-ended Range: bytes=0-")
+    finally:
+        core.urllib.request.urlopen = saved_open
+
+    # A URL that failed the probe must never be handed to mpv as a success;
+    # the C++ resolver uses the error kind to advance providers and show the
+    # real refusal instead of "No internet connection".
+    saved = (core._extract_stream_url, core._url_playable, core._fallback_stream_url,
+             core._throttle_remaining, core._clear_throttle, core._stream_cache.copy())
+    core._stream_cache.clear()
+    core._extract_stream_url = lambda vid, client, browser, deadline=None: (
+        "https://media.example/rejected", None)
+    core._url_playable = lambda url: False
+    core._fallback_stream_url = lambda vid: None
+    core._throttle_remaining = lambda: 0
+    core._clear_throttle = lambda: None
+    try:
+        result = real_get_stream_url("vid12345678", fresh=True)
+        check("url" not in result, "rejected stream URLs are not returned")
+        check(result.get("kind") == "blocked",
+              "probe rejection is classified as blocked, not network")
+    finally:
+        (core._extract_stream_url, core._url_playable, core._fallback_stream_url,
+         core._throttle_remaining, core._clear_throttle, cache) = saved
+        core._stream_cache.clear()
+        core._stream_cache.update(cache)
+
+    # Video probe rejection must advance to the next client and never hand a
+    # rejected video URL back as a successful result.
+    saved_v = (core._extract_video_urls, core._url_playable,
+               core._load_video_stream_disk, core._video_stream_disk_lookup,
+               core._save_video_stream_disk, core._js_runtime_available,
+               core._video_stream_cache.copy())
+    core._video_stream_cache.clear()
+    core._extract_video_urls = (
+        lambda vid, client, browser, fmt=None: ("https://media.example/rejected", None, None))
+    core._url_playable = lambda url, timeout=None, attempts=None: False
+    core._load_video_stream_disk = lambda: None
+    core._video_stream_disk_lookup = lambda key: None
+    core._save_video_stream_disk = lambda: None
+    core._js_runtime_available = lambda: True
+    try:
+        video_result = core.get_video_urls("vid12345678", fresh=True,
+                                           max_height=720, fast=False)
+        check("video" not in video_result,
+              "rejected video URLs are not returned")
+        check(video_result.get("error", "").startswith("video URL rejected"),
+              "video probe rejection reports the refusal")
+    finally:
+        (core._extract_video_urls, core._url_playable,
+         core._load_video_stream_disk, core._video_stream_disk_lookup,
+         core._save_video_stream_disk, core._js_runtime_available, vcache) = saved_v
+        core._video_stream_cache.clear()
+        core._video_stream_cache.update(vcache)
 
     # Translation: symbol-only lines never reach the endpoint, and a payload
     # that defeats language detection as a whole is retried in smaller chunks.

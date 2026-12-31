@@ -690,6 +690,59 @@ def _webview_login_ready_value(url, mapping, required, site):
     return mapping.get(required) or ""
 
 
+# Google binds a session to the browser's hardware key when the browser
+# advertises Device Bound Session Credentials (DBSC). WebView2/Edge does, so
+# the copied cookie jar contains __Secure-*PSIDRTS and dies about two hours
+# later: only that TPM-bound browser can renew PSIDTS. Launch WebView2 without
+# DBSC for Google sign-in, matching what Firefox/Safari receive (and what
+# ytm-rs does), so the app can keep rotating the exported session.
+WEBVIEW2_UNBOUND_FEATURES = (
+    "ElasticOverscroll",
+    "DeviceBoundSessions",
+    "EnableBoundSessionCredentials",
+)
+WEBVIEW2_BOUND_COOKIES = ("__Secure-1PSIDRTS", "__Secure-3PSIDRTS")
+
+
+def _merge_disabled_features(existing, features):
+    """Add Chromium --disable-features entries without dropping user flags."""
+    merged = []
+    rest = []
+    for token in (existing or "").split():
+        if token.startswith("--disable-features="):
+            for name in token.split("=", 1)[1].split(","):
+                name = name.strip()
+                if name and name not in merged:
+                    merged.append(name)
+        else:
+            rest.append(token)
+    for name in features:
+        if name and name not in merged:
+            merged.append(name)
+    if merged:
+        rest.append("--disable-features=" + ",".join(merged))
+    return " ".join(rest).strip()
+
+
+def _webview2_google_browser_args(existing=""):
+    return _merge_disabled_features(existing, WEBVIEW2_UNBOUND_FEATURES)
+
+
+def _remove_webview_profile(path):
+    """Best-effort removal; WebView2 can hold files briefly after its window closes."""
+    for attempt in range(10):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            if attempt == 9:
+                log(f"could not remove WebView2 profile {path}")
+                return
+            time.sleep(0.5)
+
+
 def run_webview2(out_path, site="google"):
     if sys.platform != "win32":
         return EXIT_NO_ENGINE, "WebView2 is only available on Windows"
@@ -706,6 +759,15 @@ def run_webview2(out_path, site="google"):
     required = "sp_dc" if spotify else "__Secure-3PAPISID"
     target = os.path.join(login.config_dir(), "spotify.json") if spotify else out_path
     title = "Sign in to Spotify" if spotify else "Sign in to crossfade"
+    profile_dir = os.path.join(
+        login.config_dir(), "login-spotify" if spotify else "login-webview2")
+    if not spotify:
+        # A profile from an older sign-in may still hold a DBSC registration;
+        # start fresh and drop it again after the session is captured.
+        _remove_webview_profile(profile_dir)
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+            _webview2_google_browser_args(
+                os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")))
     state = {"ok": False, "closed": False, "timed_out": False, "error": "",
              "read_error": "", "seen": ""}
     window = webview.create_window(title, start, width=580, height=860)
@@ -773,11 +835,23 @@ def run_webview2(out_path, site="google"):
                         last_checked = now
                         ok, message = login.verify_cookie_map(mapping)
                         if ok:
-                            try:
-                                _write_cookies(target, mapping)
-                                state["ok"] = True
-                            except Exception as e:
-                                state["error"] = str(e)
+                            bound = [name for name in WEBVIEW2_BOUND_COOKIES
+                                     if mapping.get(name)]
+                            if bound:
+                                # The unbound flags did not take effect: this
+                                # jar cannot be renewed outside WebView2 and
+                                # would expire in about two hours.
+                                state["error"] = (
+                                    "Google issued a device-bound session ("
+                                    + ", ".join(bound) + "); WebView2 ignored "
+                                    "the unbound-session flags")
+                                log(state["error"])
+                            else:
+                                try:
+                                    _write_cookies(target, mapping)
+                                    state["ok"] = True
+                                except Exception as e:
+                                    state["error"] = str(e)
                             try:
                                 win.destroy()
                             except Exception:
@@ -793,11 +867,12 @@ def run_webview2(out_path, site="google"):
 
     try:
         webview.start(worker, window, gui="edgechromium", private_mode=False,
-                      storage_path=os.path.join(
-                          login.config_dir(),
-                          "login-spotify" if spotify else "login-webview2"))
+                      storage_path=profile_dir)
     except Exception as e:
         return EXIT_NO_ENGINE, f"WebView2 could not start: {e}"
+    finally:
+        if not spotify:
+            _remove_webview_profile(profile_dir)
 
     if state["ok"]:
         return EXIT_OK, ("Spotify sign-in completed" if spotify

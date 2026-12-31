@@ -25,7 +25,7 @@ Write-Host ""
 Write-Host "==== crossfade installer ====" -ForegroundColor Green
 
 # ---- 1. App payload -------------------------------------------------------
-Write-Host "[1/4] Downloading crossfade ..."
+Write-Host "[1/5] Downloading crossfade ..."
 New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
 try {
     Invoke-WebRequest -Uri "$Release/crossfade-windows.zip" -OutFile "$Tmp\app.zip"
@@ -41,7 +41,7 @@ try {
     Write-Host "Check your internet connection and try again."
     exit 1
 }
-Write-Host "[1/4] Unpacking ..."
+Write-Host "[1/5] Unpacking ..."
 Remove-Item "$Tmp\crossfade-windows" -Recurse -Force -ErrorAction SilentlyContinue
 Expand-Archive "$Tmp\app.zip" -DestinationPath $Tmp -Force
 $payload = "$Tmp\crossfade-windows"
@@ -53,9 +53,9 @@ $newVer = Get-Content "$payload\version.txt" -ErrorAction SilentlyContinue
 $oldVer = Get-Content "$Root\version.txt" -ErrorAction SilentlyContinue
 if ($newVer) {
     if ($oldVer) {
-        Write-Host "[1/4] Updating crossfade $oldVer -> $newVer ..."
+        Write-Host "[1/5] Updating crossfade $oldVer -> $newVer ..."
     } else {
-        Write-Host "[1/4] Installing crossfade $newVer ..."
+        Write-Host "[1/5] Installing crossfade $newVer ..."
     }
 }
 
@@ -70,7 +70,7 @@ if ($newVer) {
 $venv = "$Root\share\crossfade\venv"
 $running = Get-Process -Name crossfade -ErrorAction SilentlyContinue
 if ($running) {
-    Write-Host "[1/4] Closing the running crossfade ..."
+    Write-Host "[1/5] Closing the running crossfade ..."
     $running | Stop-Process -Force -ErrorAction SilentlyContinue
 }
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
@@ -104,7 +104,7 @@ for ($attempt = 0; $attempt -lt 3 -and -not $copied; $attempt++) {
 
 # ---- 2. Python runtime (per-user, silent) ---------------------------------
 if (-not (Test-Path $PyExe)) {
-    Write-Host "[2/4] Installing Python 3.12 (per-user, this is silent) ..."
+    Write-Host "[2/5] Installing Python 3.12 (per-user, this is silent) ..."
     $installer = "$Tmp\python-installer.exe"
     Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe" -OutFile $installer
     Start-Process -FilePath $installer -ArgumentList `
@@ -115,16 +115,16 @@ if (-not (Test-Path $PyExe)) {
         exit 1
     }
 } else {
-    Write-Host "[2/4] Python already installed - skipping."
+    Write-Host "[2/5] Python already installed - skipping."
 }
 
 # ---- 3. Backend environment ------------------------------------------------
 $venv = "$Root\share\crossfade\venv"
 if (-not (Test-Path "$venv\Scripts\python.exe")) {
-    Write-Host "[3/4] Setting up the YouTube Music backend (downloads ~30 MB) ..."
+    Write-Host "[3/5] Setting up the YouTube Music backend (downloads ~30 MB) ..."
     & $PyExe -m venv $venv
 } else {
-    Write-Host "[3/4] Updating the backend environment ..."
+    Write-Host "[3/5] Updating the backend environment ..."
 }
 # Always run the requirements pass: upgrades need new extras such as
 # yt-dlp[default] (the EJS challenge solver), even when the venv exists.
@@ -148,7 +148,7 @@ if ($LASTEXITCODE -ne 0) {
 # without touching the system PATH.
 $DenoExe = "$venv\Scripts\deno.exe"
 if (-not (Test-Path $DenoExe)) {
-    Write-Host "[3/4] Installing Deno (YouTube download runtime) ..."
+    Write-Host "[3/5] Installing Deno (YouTube download runtime) ..."
     $denoZip = "$Tmp\deno.zip"
     try {
         Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" -OutFile $denoZip
@@ -159,8 +159,25 @@ if (-not (Test-Path $DenoExe)) {
     }
 }
 
-# ---- 4. Start Menu shortcuts ----------------------------------------------
-Write-Host "[4/4] Creating Start Menu shortcuts ..."
+# ---- 4. Auto-Sync models ---------------------------------------------------
+# Pinned CTA aligner + beat tracker (~400 MB). The script verifies sizes and
+# SHA-256 and skips files already present; optional vocal/karaoke/diarization
+# models are still placed manually.
+if ($env:P100_SKIP_AUTOSYNC_MODELS -ne "1") {
+    $modelsScript = "$Root\share\crossfade\scripts\fetch-autosync-models.py"
+    if (Test-Path $modelsScript) {
+        Write-Host "[4/5] Provisioning Auto-Sync models (lyrics alignment + beat, ~400 MB) ..."
+        & "$venv\Scripts\python.exe" $modelsScript
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Auto-Sync model download failed; you can re-run the installer later." -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "Auto-Sync model helper was not included in this package; skipping." -ForegroundColor Yellow
+    }
+}
+
+# ---- 5. Start Menu shortcuts ----------------------------------------------
+Write-Host "[5/5] Creating Start Menu shortcuts ..."
 $ws = New-Object -ComObject WScript.Shell
 $sm = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
 

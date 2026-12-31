@@ -28,6 +28,7 @@
 #include <filesystem>
 #include <unordered_set>
 #include <deque>
+#include <initializer_list>
 #include <thread>
 #include <condition_variable>
 
@@ -314,6 +315,8 @@ static std::mutex g_backend_error_mutex;
 
 std::string backend_error_user_message(const BackendError &err)
 {
+    if (!err.user_message.empty())
+        return err.user_message;
     switch (err.kind)
     {
     case BackendErrKind::Auth:
@@ -406,6 +409,11 @@ static BackendErrKind parse_error_kind(const std::string &response)
         lower.find("expired") != std::string::npos ||
         lower.find("http 401") != std::string::npos || lower.find("http 403") != std::string::npos)
         return BackendErrKind::Auth;
+    if (lower.find("not found") != std::string::npos ||
+        lower.find("does not exist") != std::string::npos ||
+        lower.find("unable to find") != std::string::npos ||
+        lower.find("no songs") != std::string::npos)
+        return BackendErrKind::NotFound;
     if (lower.find("name resolution") != std::string::npos ||
         lower.find("name or service not known") != std::string::npos ||
         lower.find("temporary failure") != std::string::npos ||
@@ -415,6 +423,32 @@ static BackendErrKind parse_error_kind(const std::string &response)
         lower.find("timeout") != std::string::npos)
         return BackendErrKind::Network;
     return BackendErrKind::Backend;
+}
+
+static const char *backend_kind_name(BackendErrKind kind)
+{
+    switch (kind)
+    {
+    case BackendErrKind::Auth: return "auth";
+    case BackendErrKind::Network: return "network";
+    case BackendErrKind::NotFound: return "not_found";
+    case BackendErrKind::RateLimit: return "rate_limit";
+    case BackendErrKind::Blocked: return "blocked";
+    case BackendErrKind::Backend:
+    default: return "backend";
+    }
+}
+
+static bool content_needs_youtube_account(const std::string &cmd)
+{
+    const std::size_t sp = cmd.find(' ');
+    const std::string word = sp == std::string::npos ? cmd : cmd.substr(0, sp);
+    return word == "playlist" || word == "library_playlists" ||
+           word == "podcasts_library" || word == "episodes_later" ||
+           word == "recommendations" || word == "rate_song" ||
+           word == "create_playlist" || word == "delete_playlist" ||
+           word == "edit_playlist" || word == "add_playlist_items" ||
+           word == "remove_playlist_items";
 }
 
 static void record_backend_error(const std::string &response)
@@ -1017,6 +1051,9 @@ static bool spawn_backend(BackendChannel &ch)
     _putenv_s("P100_CONFIG_DIR", p100_config_dir().c_str());
     _putenv_s("P100_YTDLP", ytdlp_bin().c_str());
     _putenv_s("P100_WARM_EXTRACTOR", g_warm_extractor.c_str());
+    // The native session manager is the single writer of rotated auth
+    // cookies; Python workers only read the runtime jar.
+    _putenv_s("P100_AUTH_READONLY", "1");
     _putenv_s("P100_BACKEND_ROLE", backend_channel_name(ch));
     _putenv_s("P100_BACKEND_CONCURRENT", ch.concurrent ? "1" : "0");
     _putenv_s("P100_BACKEND_WORKERS", "4");
@@ -1101,7 +1138,10 @@ static bool spawn_backend(BackendChannel &ch)
         ch.ready_cv.notify_all();
         return false;
     }
-    g_backend_guest.store(ready_says_guest(ready), std::memory_order_relaxed);
+    const bool python_guest = ready_says_guest(ready);
+    g_backend_guest.store(python_guest, std::memory_order_relaxed);
+    if (g_auth_mode == "browser")
+        native::auth_note_server_logged_in(!python_guest);
     ch.ready.store(true, std::memory_order_release);
     ch.ready_cv.notify_all();
     return true;
@@ -1146,6 +1186,9 @@ static bool spawn_backend(BackendChannel &ch)
         setenv("P100_CONFIG_DIR", p100_config_dir().c_str(), 1);
         setenv("P100_YTDLP", ytdlp_bin().c_str(), 1);
         setenv("P100_WARM_EXTRACTOR", g_warm_extractor.c_str(), 1);
+        // The native session manager is the single writer of rotated auth
+        // cookies; Python workers only read the runtime jar.
+        setenv("P100_AUTH_READONLY", "1", 1);
         setenv("P100_BACKEND_ROLE", backend_channel_name(ch), 1);
         setenv("P100_BACKEND_CONCURRENT", ch.concurrent ? "1" : "0", 1);
         setenv("P100_BACKEND_WORKERS", "4", 1);
@@ -1217,7 +1260,10 @@ static bool spawn_backend(BackendChannel &ch)
         ch.ready_cv.notify_all();
         return false;
     }
-    g_backend_guest.store(ready_says_guest(ready), std::memory_order_relaxed);
+    const bool python_guest = ready_says_guest(ready);
+    g_backend_guest.store(python_guest, std::memory_order_relaxed);
+    if (g_auth_mode == "browser")
+        native::auth_note_server_logged_in(!python_guest);
     ch.ready.store(true, std::memory_order_release);
     ch.ready_cv.notify_all();
     if (ch.concurrent && !ch.reader.joinable())
@@ -1378,8 +1424,15 @@ bool start_backend()
         if (g_optional_backend_thread.joinable())
             g_optional_backend_thread.join();
         // Guest state still matters for the sign-in prompts: with no Python
-        // handshake, infer it from the auth file the native backend reads.
-        g_backend_guest.store(!backend_auth_file_has_cookie(), std::memory_order_relaxed);
+        // handshake, infer it from the auth file and the last server-confirmed
+        // auth state. A stale cookie file alone is not proof of sign-in.
+        const bool have_cookie = backend_auth_file_has_cookie();
+        if (!have_cookie && g_auth_mode == "browser")
+            native::auth_note_server_logged_in(false);
+        g_backend_guest.store(
+            !have_cookie ||
+                (g_auth_mode == "browser" && native::auth_session_signed_out()),
+            std::memory_order_relaxed);
         return true;
     }
     // Only the main channel blocks startup. The play/prefetch workers are
@@ -1413,6 +1466,16 @@ bool start_backend()
 
 bool backend_is_guest()
 {
+    if (g_auth_mode == "browser")
+    {
+        if (!native::auth_cookie_available())
+            return true;
+        const native::AuthSessionState state = native::auth_session_state();
+        if (state == native::AuthSessionState::SignedOut)
+            return true;
+        if (state == native::AuthSessionState::Valid)
+            return false;
+    }
     return g_backend_guest.load(std::memory_order_relaxed);
 }
 
@@ -2478,13 +2541,21 @@ static std::string send_command_on(BackendChannel &ch, const std::string &cmd)
     {
         if (!native_error.empty())
         {
+            const std::string probe =
+                "{\"error\":\"" + jsonutil::escape(native_error) + "\"}";
+            BackendErrKind kind = parse_error_kind(probe);
+            // A private/account playlist disappears when the stored session
+            // is signed out; it is an auth problem, not a dead process.
+            if (g_auth_mode == "browser" && native::auth_session_signed_out() &&
+                content_needs_youtube_account(cmd))
+                kind = BackendErrKind::Auth;
+            const std::string message =
+                kind == BackendErrKind::Auth
+                    ? "Sign in to YouTube Music to use this feature"
+                    : native_error;
             const std::string response =
-                "{\"error\":\"" + jsonutil::escape(native_error) + "\",\"kind\":\"" +
-                (parse_error_kind("{\"error\":\"" + jsonutil::escape(native_error) + "\"}") ==
-                         BackendErrKind::Auth
-                     ? "auth"
-                     : "backend") +
-                "\"}";
+                "{\"error\":\"" + jsonutil::escape(message) + "\",\"kind\":\"" +
+                backend_kind_name(kind) + "\"}";
             record_backend_error(response);
             return response;
         }
@@ -4642,10 +4713,10 @@ std::string playable_track_url(const std::string &id, const std::string &url)
     return url;
 }
 
-// Download the audio stream the native resolver already picked. This avoids
-// the yt-dlp/deno signature dance entirely for the common case (and keeps
-// working when the account is in the SABR experiment, where yt-dlp's web
-// clients fail). ffmpeg only remuxes; no re-encode.
+// Download the audio stream the native/fallback resolver already picked. This
+// avoids the yt-dlp/deno signature dance entirely for the common case (and
+// keeps working when the account is in the SABR experiment, where yt-dlp's
+// web clients fail). ffmpeg only remuxes; no re-encode.
 static std::string native_download_audio(const std::string &video_id,
                                          const std::string &dir)
 {
@@ -4653,13 +4724,31 @@ static std::string native_download_audio(const std::string &video_id,
         return "";
     if (!is_valid_video_id(video_id))
         return "";
-    const native::StreamResult stream = native::resolve_audio(video_id);
-    if (!stream.ok || stream.url.empty())
+    // Same validated pipeline as playback/prefetch: VisionOS progressive,
+    // VisionOS HLS, WEB_REMIX+EJS, Python backend, direct yt-dlp.
+    const std::string url = fetch_stream_url_prefetch(video_id);
+    if (url.empty())
         return "";
+    std::string lower_url = url;
+    for (char &c : lower_url)
+        c = (char)std::tolower((unsigned char)c);
     std::string ext = "webm";
-    if (stream.mime.find("mp4") != std::string::npos)
+    // VisionOS HLS audio is AAC segments; name the cache file .m4a so
+    // ffmpeg's stream copy selects a compatible container. A default .webm
+    // extension makes ffmpeg reject AAC before the yt-dlp fallback runs.
+    if (lower_url.find("hls_playlist") != std::string::npos ||
+        lower_url.find("hls_variant") != std::string::npos ||
+        lower_url.find(".m3u8") != std::string::npos)
         ext = "m4a";
-    else if (stream.mime.find("ogg") != std::string::npos)
+    else if (lower_url.find("mime=audio%2fmp4") != std::string::npos ||
+             lower_url.find("mime=audio/mp4") != std::string::npos ||
+             lower_url.find("itag=140") != std::string::npos)
+        ext = "m4a";
+    else if (lower_url.find("mime=audio%2fmpeg") != std::string::npos ||
+             lower_url.find("mime=audio/mpeg") != std::string::npos)
+        ext = "mp3";
+    else if (lower_url.find("mime=audio%2fogg") != std::string::npos ||
+             lower_url.find("mime=audio/ogg") != std::string::npos)
         ext = "ogg";
     const std::string path = dir + "/" + video_id + "." + ext;
     const std::string tmp = path + ".part";
@@ -4667,7 +4756,7 @@ static std::string native_download_audio(const std::string &video_id,
     const std::string ffmpeg = ffmpeg_env && *ffmpeg_env ? ffmpeg_env : "ffmpeg";
     const std::string cmd = shell_quote(ffmpeg) + " -v error -y -user_agent " +
                             shell_quote(native::web_user_agent()) + " -i " +
-                            shell_quote(stream.url) + " -vn -c:a copy " +
+                            shell_quote(url) + " -vn -c:a copy " +
                             shell_quote(tmp);
     std::string output;
     const int rc = run_capture(cmd, output);
@@ -4786,6 +4875,50 @@ static bool native_handle_command(const std::string &cmd, std::string &out,
     const std::string word = cmd.substr(0, sp);
     const std::string arg =
         sp == std::string::npos ? std::string() : cmd.substr(sp + 1);
+    auto prefetch_native = [&](const std::vector<std::string> &ids,
+                               std::string &error) -> bool {
+        std::string json = "[";
+        bool first = true;
+        for (const std::string &id : ids)
+        {
+            // Safe for any backend channel (no nested command on the same
+            // pipe): validate the VisionOS progressive URL with mpv's exact
+            // open-ended Range and fall back to the VisionOS HLS audio
+            // rendition. The app's own prefetch/download paths use the full
+            // shared pipeline (WEB_REMIX, Python, direct yt-dlp) locally.
+            const native::StreamResult r = native::resolve_audio(id);
+            if (!r.ok)
+                continue;
+            std::string url;
+            if (!r.hls && !r.url.empty() &&
+                native::probe_stream_url_detail(r.url).ok)
+                url = r.url;
+            else
+            {
+                const std::string master =
+                    r.hls_master_url.empty() ? (r.hls ? r.url : "") : r.hls_master_url;
+                std::string audio_url, hls_error;
+                if (!master.empty() &&
+                    native::resolve_hls_audio(master, audio_url, hls_error) &&
+                    native::probe_stream_url_detail(audio_url).ok)
+                    url = audio_url;
+            }
+            if (url.empty())
+                continue;
+            if (!first)
+                json += ",";
+            first = false;
+            json += "{\"id\":\"" + jsonutil::escape(id) + "\",\"url\":\"" +
+                    jsonutil::escape(url) + "\"}";
+        }
+        if (first)
+        {
+            error = "No streams resolved";
+            return false;
+        }
+        out = json + "]";
+        return true;
+    };
     if (word == "meta" && arg.size() == 11)
     {
         std::string error;
@@ -4974,7 +5107,7 @@ static bool native_handle_command(const std::string &cmd, std::string &out,
             pos = end + 1;
         }
         std::string error;
-        if (!ids.empty() && native::prefetch_urls(ids, out, error))
+        if (!ids.empty() && prefetch_native(ids, error))
             return true;
         if (!error.empty())
             error_out = error;
@@ -5083,15 +5216,30 @@ static bool native_handle_command(const std::string &cmd, std::string &out,
             height = std::atoi(arg.c_str() + sp2 + 1);
         }
         std::string error;
+        std::string video_json;
         if (id.size() == 11 &&
-            native::resolve_video(id, height, word == "play_video_fresh", out, error))
-            return true;
+            native::resolve_video(id, height, word == "play_video_fresh",
+                                  video_json, error))
+        {
+            // The VISIONOS video URLs can reject mpv's open-ended Range while
+            // accepting bounded ranges, just like the audio URLs. Validate the
+            // exact request mpv will make; if it is rejected, fall through to
+            // the Python/yt-dlp video resolver instead of handing mpv a dead
+            // URL and reporting "No video for this track".
+            const std::string video_url = json_get_string(video_json, "video");
+            if (!video_url.empty() &&
+                native::probe_stream_url_detail(video_url).ok)
+            {
+                out = std::move(video_json);
+                return true;
+            }
+            fprintf(stderr,
+                    "[native] video %s rejected open-ended Range; falling back\n",
+                    id.c_str());
+        }
     }
     return false;
 }
-
-static std::atomic<int> g_native_stream_failures{0};
-static std::atomic<long long> g_native_stream_cooldown_ms{0};
 
 static long long now_ms()
 {
@@ -5406,31 +5554,309 @@ static std::string set_query_param(const std::string &url,
     return url + "&" + name + "=" + value;
 }
 
-static std::atomic<int> g_web_failures{0};
 static std::atomic<long long> g_web_cooldown_ms{0};
+static std::atomic<int> g_visionos_failures{0};
+static std::atomic<long long> g_visionos_cooldown_ms{0};
+static std::atomic<long long> g_visionos_prog_cooldown_ms{0};
+static std::atomic<bool> g_stream_exhausted{false};
+static std::mutex g_stream_provider_mutex;
+static std::unordered_map<std::string, int> g_stream_providers;
+
+// A VisionOS progressive URL that rejects mpv's open-ended Range will keep
+// doing so for every track on this network. Back off briefly and let the HLS
+// stage serve VisionOS in the meantime; re-probe automatically after this.
+static constexpr long long kVisionosProgressiveBackoffMs = 5 * 60 * 1000;
+
+enum class StreamProvider : int
+{
+    VisionosProgressive = 0,
+    VisionosHls = 1,
+    WebEjs = 2,
+    Python = 3,
+    DirectYtdlp = 4,
+};
+constexpr int kStreamProviderCount = 5;
+
+enum class BackendRoute
+{
+    Play,
+    Prefetch,
+    Background,
+};
+
+struct StreamAttemptFailure
+{
+    StreamProvider provider = StreamProvider::VisionosProgressive;
+    BackendErrKind kind = BackendErrKind::Backend;
+    std::string detail;
+};
+
+struct StreamResolution
+{
+    std::string url;
+    int provider = -1;
+    BackendError error;
+};
+
+static std::string provider_label(StreamProvider provider)
+{
+    switch (provider)
+    {
+    case StreamProvider::VisionosProgressive: return "VisionOS";
+    case StreamProvider::VisionosHls: return "VisionOS HLS";
+    case StreamProvider::WebEjs: return "WEB_REMIX";
+    case StreamProvider::Python: return "Python backend";
+    case StreamProvider::DirectYtdlp: return "yt-dlp";
+    }
+    return "resolver";
+}
+
+static std::string compact_stream_error(const std::string &text, size_t limit = 140)
+{
+    std::string out;
+    out.reserve(std::min(text.size(), limit));
+    bool space = false;
+    bool truncated = false;
+    for (char c : text)
+    {
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ')
+        {
+            space = !out.empty();
+            continue;
+        }
+        if (space)
+        {
+            if (out.size() + 1 > limit)
+            {
+                truncated = true;
+                break;
+            }
+            out += ' ';
+            space = false;
+        }
+        if (out.size() + 1 > limit)
+        {
+            truncated = true;
+            break;
+        }
+        out += c;
+    }
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    if (truncated && limit > 3)
+    {
+        out.resize(limit - 3);
+        out += "...";
+    }
+    return out;
+}
+
+static bool contains_any(const std::string &text,
+                         const std::initializer_list<const char *> &needles)
+{
+    for (const char *needle : needles)
+        if (text.find(needle) != std::string::npos)
+            return true;
+    return false;
+}
+
+static BackendErrKind classify_stream_error(const std::string &text)
+{
+    std::string lower;
+    lower.reserve(text.size());
+    for (char c : text)
+        lower += (char)std::tolower((unsigned char)c);
+
+    // Bot checks and rate limiting are refusals, not network outages or
+    // expired sign-ins: they often say "sign in to confirm you're not a bot".
+    if (contains_any(lower,
+                     {"not a bot", "confirm you", "how many hours", "google.com/sorry",
+                      "sorry/index", "http error 429", "429 too many",
+                      "too many requests", "rate limit", "login_required"}))
+        return BackendErrKind::RateLimit;
+    if (contains_any(lower,
+                     {"name resolution", "name or service not known",
+                      "nodename nor servname", "getaddrinfo", "failed to resolve",
+                      "could not resolve host", "temporary failure in name resolution",
+                      "connection", "failed to connect", "connect failed", "timed out",
+                      "timeout", "network is unreachable", "no route to host",
+                      "unable to download webpage", "ssl", "tls handshake",
+                      "network error", "offline", "dns"}))
+        return BackendErrKind::Network;
+    if (contains_any(lower,
+                     {"http 401", "unauthorized", "browser.json", "browseroauth",
+                      "signed out", "sign-in", "sign in", "session expired",
+                      "auth failed", "authentication"}))
+        return BackendErrKind::Auth;
+    if (contains_any(lower,
+                     {"403", "forbidden", "playability", "unplayable", "video unavailable",
+                      "not available", "premium", "age-restricted", "no audio formats",
+                      "no streamingdata", "requested format", "format is not available",
+                      "only images", "no playable", "refused", "rejected",
+                      "challenge solve", "solver did not"}))
+        return BackendErrKind::Blocked;
+    return BackendErrKind::Backend;
+}
+
+static BackendErrKind classify_probe_failure(const native::ProbeResult &probe)
+{
+    if (probe.network_error)
+        return BackendErrKind::Network;
+    if (probe.status == 401)
+        return BackendErrKind::Auth;
+    if (probe.status == 429)
+        return BackendErrKind::RateLimit;
+    return BackendErrKind::Blocked;
+}
+
+static std::string probe_failure_detail(const native::ProbeResult &probe)
+{
+    if (probe.status > 0)
+        return "stream URL rejected open-ended Range (" + probe.error + ")";
+    return "stream URL probe failed: " + probe.error;
+}
+
+static std::string build_failure_details(
+    const std::vector<StreamAttemptFailure> &failures)
+{
+    std::string out;
+    for (const StreamAttemptFailure &f : failures)
+    {
+        const std::string detail =
+            f.detail.empty() ? std::string("failed") : compact_stream_error(f.detail, 72);
+        const std::string part = provider_label(f.provider) + ": " + detail;
+        if (!out.empty())
+            out += "; ";
+        if (out.size() + part.size() > 320)
+        {
+            out = out.substr(0, 317) + "...";
+            break;
+        }
+        out += part;
+    }
+    if (out.empty())
+        out = "no stream provider produced a playable URL";
+    return out;
+}
+
+static BackendErrKind choose_final_kind(
+    const std::vector<StreamAttemptFailure> &failures)
+{
+    if (failures.empty())
+        return BackendErrKind::Backend;
+    bool all_network = true;
+    bool any_rate_limit = false;
+    bool any_auth = false;
+    bool any_blocked = false;
+    for (const StreamAttemptFailure &f : failures)
+    {
+        all_network = all_network && f.kind == BackendErrKind::Network;
+        any_rate_limit = any_rate_limit || f.kind == BackendErrKind::RateLimit;
+        any_auth = any_auth || f.kind == BackendErrKind::Auth;
+        any_blocked = any_blocked || f.kind == BackendErrKind::Blocked;
+    }
+    if (all_network)
+        return BackendErrKind::Network;
+    if (any_rate_limit)
+        return BackendErrKind::RateLimit;
+    if (any_auth)
+        return BackendErrKind::Auth;
+    if (any_blocked)
+        return BackendErrKind::Blocked;
+    return BackendErrKind::Backend;
+}
+
+static std::string failure_user_message(BackendErrKind kind,
+                                        const std::string &details)
+{
+    switch (kind)
+    {
+    case BackendErrKind::Network:
+        return "No connection to YouTube Music. Check your internet and retry. (" +
+               details + ")";
+    case BackendErrKind::RateLimit:
+        return "YouTube is rate-limiting this network. Wait a few minutes and retry. (" +
+               details + ")";
+    case BackendErrKind::Auth:
+        return "YouTube needs a valid signed-in session for this track. Sign in "
+               "again from Settings. (" + details + ")";
+    case BackendErrKind::Blocked:
+        return "YouTube refused every stream source for this track. (" + details + ")";
+    default:
+        return "Couldn't resolve a playable stream. (" + details + ")";
+    }
+}
+
+static void store_global_backend_error(const BackendError &err)
+{
+    if (g_backend_stopping.load(std::memory_order_relaxed))
+        return;
+    std::lock_guard<std::mutex> lock(g_backend_error_mutex);
+    g_backend_error = err;
+}
+
+static void clear_global_backend_error()
+{
+    std::lock_guard<std::mutex> lock(g_backend_error_mutex);
+    if (g_backend_error.ok())
+        g_backend_error.clear();
+}
+
+static int last_stream_provider(const std::string &video_id)
+{
+    std::lock_guard<std::mutex> lock(g_stream_provider_mutex);
+    auto it = g_stream_providers.find(video_id);
+    return it == g_stream_providers.end() ? -1 : it->second;
+}
+
+static void remember_stream_provider(const std::string &video_id, int provider)
+{
+    std::lock_guard<std::mutex> lock(g_stream_provider_mutex);
+    if (g_stream_providers.size() > 512)
+        g_stream_providers.clear();
+    g_stream_providers[video_id] = provider;
+}
 
 // WEB_REMIX + Deno/EJS: ~0.5-1.5 s warm instead of yt-dlp's 3-5 s. Returns ""
 // when the web player is refused or the solver is unavailable; the caller then
-// uses the Python backend.
-static std::string try_native_web_stream(const std::string &video_id)
+// uses the Python backend/direct yt-dlp fallback.
+static std::string try_native_web_stream(const std::string &video_id,
+                                         std::string &error_out,
+                                         BackendErrKind &kind_out)
 {
+    error_out.clear();
+    kind_out = BackendErrKind::Backend;
     const EjsPaths p = ejs_paths();
     if (!p.ok)
+    {
+        error_out = "Deno/EJS solver unavailable";
         return "";
+    }
     if (now_ms() < g_web_cooldown_ms.load(std::memory_order_relaxed))
+    {
+        error_out = "WEB_REMIX is cooling down after a refusal";
+        kind_out = BackendErrKind::RateLimit;
         return "";
+    }
     native::WebStreamResult r = native::resolve_web_stream(video_id);
     if (!r.ok)
     {
+        error_out = r.error.empty() ? r.trace.error : r.error;
+        if (error_out.empty())
+            error_out = r.trace.reason.empty()
+                            ? ("playability " + r.trace.status)
+                            : r.trace.reason;
+        kind_out = classify_stream_error(error_out + " " + r.trace.status + " " +
+                                         r.trace.reason);
         const bool throttled =
             r.trace.status == "LOGIN_REQUIRED" ||
-            r.error.find("429") != std::string::npos ||
-            r.error.find("Too Many Requests") != std::string::npos ||
             r.trace.reason.find("not a bot") != std::string::npos ||
-            r.trace.reason.find("page needs to be reloaded") != std::string::npos;
+            r.trace.reason.find("page needs to be reloaded") != std::string::npos ||
+            r.error.find("429") != std::string::npos ||
+            r.error.find("Too Many Requests") != std::string::npos;
         if (throttled)
         {
-            g_web_failures.store(0, std::memory_order_relaxed);
+            kind_out = BackendErrKind::RateLimit;
             g_web_cooldown_ms.store(now_ms() + 2 * 60 * 1000,
                                     std::memory_order_relaxed);
         }
@@ -5451,76 +5877,403 @@ static std::string try_native_web_stream(const std::string &video_id)
             error.c_str());
     if ((!r.sig.empty() && solved.sig.empty()) ||
         (!r.n.empty() && solved.n.empty()))
+    {
+        error_out = error.empty() ? "challenge solve failed" : error;
+        kind_out = classify_stream_error(error_out);
         return "";
+    }
     std::string url = r.url;
     if (!r.sig.empty())
         url = set_query_param(url, r.sig_param, solved.sig);
     if (!r.n.empty())
         url = set_query_param(url, "n", solved.n);
-    g_web_failures.store(0, std::memory_order_relaxed);
     return url;
 }
 
-static std::string try_native_stream(const std::string &video_id)
+static std::string direct_ytdlp_stream(const std::string &video_id,
+                                       std::string &error_out)
 {
-    if (!native_backend_enabled() || !native::http_available())
-        return "";
-    // 1) VISIONOS: two requests and no JS. First choice while YouTube allows
-    // it; the circuit breaker stops paying for it during a bot-check block.
-    if (now_ms() >= g_native_stream_cooldown_ms.load(std::memory_order_relaxed))
+    error_out.clear();
+    const std::string url = "https://www.youtube.com/watch?v=" + video_id;
+    const std::string base =
+        shell_quote(ytdlp_bin()) +
+        " -f " + shell_quote("bestaudio/best") +
+        " -g --no-warnings" + js_runtime_arg() + cookie_arg() +
+        " --socket-timeout 15 --retries 1";
+    const std::string attempts[] = {
+        base + " --extractor-args " +
+            shell_quote("youtube:player_client=web_music") + " " + url,
+        base + " " + url,
+    };
+    std::string last_error = "yt-dlp returned no URL";
+    for (const std::string &command : attempts)
     {
+        std::string output;
+        const int rc = run_capture(command, output);
+        std::string found;
+        std::istringstream lines(output);
+        std::string line;
+        while (std::getline(lines, line))
+        {
+            while (!line.empty() &&
+                   (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+                line.pop_back();
+            if (line.rfind("http://", 0) == 0 ||
+                line.rfind("https://", 0) == 0)
+                found = line;
+        }
+        if (rc == 0 && !found.empty())
+            return found;
+        const size_t error_at = output.find("ERROR:");
+        if (error_at != std::string::npos)
+        {
+            const size_t eol = output.find('\n', error_at);
+            last_error = output.substr(
+                error_at + 6, eol == std::string::npos ? std::string::npos
+                                                       : eol - error_at - 6);
+        }
+        else if (!output.empty())
+        {
+            last_error = output;
+        }
+        else
+        {
+            last_error = "yt-dlp exited with code " + std::to_string(rc);
+        }
+    }
+    error_out = compact_stream_error(last_error, 180);
+    return "";
+}
+
+static StreamResolution resolve_stream_pipeline(const std::string &video_id,
+                                                int start_provider, bool fresh,
+                                                BackendRoute route)
+{
+    StreamResolution out;
+    if (video_id.empty() || is_local_media_id(video_id))
+        return out;
+
+    const bool native_ok = native_backend_enabled() && native::http_available();
+    std::vector<StreamAttemptFailure> failures;
+    auto add_failure = [&](StreamProvider provider, BackendErrKind kind,
+                           const std::string &detail) {
+        StreamAttemptFailure f;
+        f.provider = provider;
+        f.kind = kind;
+        // Keep every provider's concise reason without leaking candidate URLs.
+        std::string clean = detail;
+        const size_t query = clean.find("http");
+        if (query != std::string::npos)
+        {
+            const size_t end = clean.find_first_of(" \r\n\t", query);
+            clean.replace(query, end == std::string::npos ? std::string::npos
+                                                          : end - query,
+                          "<url>");
+        }
+        f.detail = clean;
+        failures.push_back(std::move(f));
+    };
+    auto finish_ok = [&](StreamProvider provider, const std::string &url) {
+        out.url = url;
+        out.provider = (int)provider;
+        out.error.clear();
+        return out;
+    };
+    auto probe = [&](StreamProvider provider, const std::string &url) -> bool {
+        native::ProbeResult result = native::probe_stream_url_detail(url);
+        if (result.ok)
+            return true;
+        add_failure(provider, classify_probe_failure(result),
+                    probe_failure_detail(result));
+        fprintf(stderr, "[stream] %s %s rejected open-ended Range: %s\n",
+                video_id.c_str(), provider_label(provider).c_str(),
+                result.error.c_str());
+        return false;
+    };
+
+    // ---- VisionOS progressive + HLS (share one player response) ----
+    bool visionos_requested = false;
+    native::StreamResult visionos;
+    auto ensure_visionos = [&]() -> bool {
+        if (visionos_requested)
+            return visionos.ok;
+        visionos_requested = true;
+        if (!native_ok)
+            return false;
         const auto t0 = std::chrono::steady_clock::now();
-        native::StreamResult r = native::resolve_audio(video_id);
+        visionos = native::resolve_audio(video_id);
         const long long ms = (long long)std::chrono::duration_cast<
                                  std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now() - t0)
                                  .count();
-        record_resolver(ResolverPath::Visionos, r.ok, ms);
-        if (r.ok)
+        record_resolver(ResolverPath::Visionos, visionos.ok, ms);
+        if (visionos.ok)
         {
-            g_native_stream_failures.store(0, std::memory_order_relaxed);
-            return r.url;
+            g_visionos_failures.store(0, std::memory_order_relaxed);
+            return true;
         }
-        fprintf(stderr, "[native] visionos %s failed in %lldms: %s\n",
-                video_id.c_str(), ms, r.error.c_str());
-        // A bot-check/429 is network-side throttling; retrying soon keeps the
-        // block alive. Back off for two minutes. Other failures use the slower
-        // three-strikes rule so a single odd track does not disable native.
+        const std::string detail =
+            visionos.error.empty() ? visionos.trace.error : visionos.error;
         const bool throttled =
-            r.trace.status == "LOGIN_REQUIRED" ||
-            r.error.find("429") != std::string::npos ||
-            r.error.find("Too Many Requests") != std::string::npos;
+            visionos.trace.status == "LOGIN_REQUIRED" ||
+            detail.find("429") != std::string::npos ||
+            detail.find("Too Many Requests") != std::string::npos;
         if (throttled)
         {
-            g_native_stream_failures.store(0, std::memory_order_relaxed);
-            g_native_stream_cooldown_ms.store(now_ms() + 2 * 60 * 1000,
-                                              std::memory_order_relaxed);
+            g_visionos_failures.store(0, std::memory_order_relaxed);
+            g_visionos_cooldown_ms.store(now_ms() + 2 * 60 * 1000,
+                                         std::memory_order_relaxed);
         }
-        else if (g_native_stream_failures.fetch_add(1, std::memory_order_relaxed) + 1 >= 3)
+        else if (g_visionos_failures.fetch_add(1, std::memory_order_relaxed) + 1 >= 3)
         {
-            g_native_stream_failures.store(0, std::memory_order_relaxed);
-            g_native_stream_cooldown_ms.store(now_ms() + 10 * 60 * 1000,
-                                              std::memory_order_relaxed);
+            g_visionos_failures.store(0, std::memory_order_relaxed);
+            g_visionos_cooldown_ms.store(now_ms() + 10 * 60 * 1000,
+                                         std::memory_order_relaxed);
+        }
+        fprintf(stderr, "[native] visionos %s failed in %lldms: %s\n",
+                video_id.c_str(), ms, detail.c_str());
+        return false;
+    };
+
+    if (start_provider <= (int)StreamProvider::VisionosHls && native_ok)
+    {
+        bool visionos_ok = false;
+        std::string why;
+        BackendErrKind why_kind = BackendErrKind::Blocked;
+        if (now_ms() < g_visionos_cooldown_ms.load(std::memory_order_relaxed))
+        {
+            why = "VisionOS is cooling down after YouTube throttling";
+            why_kind = BackendErrKind::RateLimit;
+        }
+        else
+        {
+            visionos_ok = ensure_visionos();
+            if (!visionos_ok)
+            {
+                why = visionos.error.empty() ? visionos.trace.error : visionos.error;
+                if (why.empty())
+                    why = visionos.trace.reason.empty()
+                              ? ("playability " + visionos.trace.status)
+                              : visionos.trace.reason;
+                why_kind = classify_stream_error(
+                    why + " " + visionos.trace.status + " " + visionos.trace.reason);
+                if (visionos.trace.status == "LOGIN_REQUIRED")
+                    why_kind = BackendErrKind::RateLimit;
+            }
+        }
+        if (!visionos_ok)
+        {
+            add_failure(start_provider <= (int)StreamProvider::VisionosProgressive
+                            ? StreamProvider::VisionosProgressive
+                            : StreamProvider::VisionosHls,
+                        why_kind, why);
+        }
+        else
+        {
+            if (start_provider <= (int)StreamProvider::VisionosProgressive)
+            {
+                const bool has_progressive =
+                    !visionos.hls && !visionos.url.empty();
+                if (!has_progressive)
+                {
+                    add_failure(StreamProvider::VisionosProgressive,
+                                BackendErrKind::Blocked,
+                                "player response had no progressive audio format");
+                }
+                else if (now_ms() <
+                         g_visionos_prog_cooldown_ms.load(std::memory_order_relaxed))
+                {
+                    add_failure(StreamProvider::VisionosProgressive,
+                                BackendErrKind::Blocked,
+                                "open-ended Range capability backoff is active");
+                }
+                else
+                {
+                    native::ProbeResult pr =
+                        native::probe_stream_url_detail(visionos.url);
+                    if (pr.ok)
+                        return finish_ok(StreamProvider::VisionosProgressive,
+                                         visionos.url);
+                    add_failure(StreamProvider::VisionosProgressive,
+                                classify_probe_failure(pr),
+                                probe_failure_detail(pr));
+                    fprintf(stderr,
+                            "[stream] %s VisionOS rejected open-ended Range: %s\n",
+                            video_id.c_str(), pr.error.c_str());
+                    // An HTTP refusal (usually 403) means this client's
+                    // progressive URLs cannot feed mpv on this network right
+                    // now. Back off briefly and re-probe automatically later.
+                    if (!pr.network_error && pr.status > 0)
+                        g_visionos_prog_cooldown_ms.store(
+                            now_ms() + kVisionosProgressiveBackoffMs,
+                            std::memory_order_relaxed);
+                }
+            }
+
+            if (start_provider <= (int)StreamProvider::VisionosHls)
+            {
+                std::string master = visionos.hls_master_url;
+                if (master.empty() && visionos.hls)
+                    master = visionos.url;
+                if (master.empty())
+                {
+                    add_failure(StreamProvider::VisionosHls, BackendErrKind::Blocked,
+                                "player response had no HLS manifest");
+                }
+                else
+                {
+                    std::string audio_url, hls_error;
+                    if (!native::resolve_hls_audio(master, audio_url, hls_error))
+                    {
+                        add_failure(StreamProvider::VisionosHls,
+                                    classify_stream_error(hls_error),
+                                    hls_error.empty() ? "no HLS audio rendition"
+                                                      : hls_error);
+                    }
+                    else if (probe(StreamProvider::VisionosHls, audio_url))
+                    {
+                        return finish_ok(StreamProvider::VisionosHls, audio_url);
+                    }
+                }
+            }
         }
     }
-    // 2) WEB_REMIX + Deno/EJS: slower than VISIONOS but independent of the
-    // JS-free client's licensing refusals, and still much faster than yt-dlp.
+
+    // ---- Native WEB_REMIX + Deno/EJS ----
+    if (start_provider <= (int)StreamProvider::WebEjs && native_ok)
     {
         const auto t0 = std::chrono::steady_clock::now();
-        std::string url = try_native_web_stream(video_id);
+        std::string web_error;
+        BackendErrKind web_kind = BackendErrKind::Backend;
+        std::string url = try_native_web_stream(video_id, web_error, web_kind);
         const long long ms = (long long)std::chrono::duration_cast<
                                  std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now() - t0)
                                  .count();
-        record_resolver(ResolverPath::Deno, !url.empty(), ms);
         if (url.empty())
-            fprintf(stderr, "[native] web/ejs %s failed in %lldms\n",
-                    video_id.c_str(), ms);
+        {
+            record_resolver(ResolverPath::Deno, false, ms);
+            fprintf(stderr, "[native] web/ejs %s failed in %lldms: %s\n",
+                    video_id.c_str(), ms, web_error.c_str());
+            add_failure(StreamProvider::WebEjs, web_kind, web_error);
+        }
         else
-            fprintf(stderr, "[native] web/ejs %s ok in %lldms\n",
-                    video_id.c_str(), ms);
-        return url;
+        {
+            native::ProbeResult pr = native::probe_stream_url_detail(url);
+            if (pr.ok)
+            {
+                record_resolver(ResolverPath::Deno, true, ms);
+                fprintf(stderr, "[native] web/ejs %s ok in %lldms\n",
+                        video_id.c_str(), ms);
+                return finish_ok(StreamProvider::WebEjs, url);
+            }
+            record_resolver(ResolverPath::Deno, false, ms);
+            fprintf(stderr, "[native] web/ejs %s URL rejected in %lldms: %s\n",
+                    video_id.c_str(), ms, pr.error.c_str());
+            add_failure(StreamProvider::WebEjs, classify_probe_failure(pr),
+                        probe_failure_detail(pr));
+            if (!pr.network_error && pr.status > 0)
+                g_web_cooldown_ms.store(now_ms() + 2 * 60 * 1000,
+                                        std::memory_order_relaxed);
+        }
     }
+
+    // ---- Python backend (persistent worker or one-shot fallback) ----
+    if (start_provider <= (int)StreamProvider::Python)
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const std::string cmd =
+            std::string(fresh ? "play_fresh " : "play ") + video_id;
+        std::string response;
+        if (route == BackendRoute::Play)
+            response = send_play_command(cmd);
+        else if (route == BackendRoute::Prefetch)
+            response = send_prefetch_command(cmd);
+        else
+            response = send_background_command(cmd);
+        const long long py_ms = (long long)std::chrono::duration_cast<
+                                    std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - t0)
+                                    .count();
+        std::string url;
+        std::string error;
+        BackendErrKind kind = BackendErrKind::Backend;
+        if (response.empty())
+        {
+            error = "Python backend unavailable";
+        }
+        else
+        {
+            const std::string id = json_get_string(response, "id");
+            const std::string response_error = json_get_string(response, "error");
+            if (response.find("\"error\"") != std::string::npos ||
+                !response_error.empty())
+            {
+                error = response_error.empty() ? response : response_error;
+                if (!json_get_string(response, "kind").empty())
+                    kind = parse_error_kind(response);
+                else
+                    kind = classify_stream_error(error);
+            }
+            else if (!id.empty() && id != video_id)
+            {
+                error = "backend returned another track's stream";
+            }
+            else
+            {
+                url = json_get_string(response, "url");
+                if (url.empty())
+                    error = "backend returned no URL";
+            }
+        }
+        if (url.empty())
+        {
+            record_resolver(ResolverPath::Python, false, py_ms);
+            add_failure(StreamProvider::Python, kind, error);
+        }
+        else
+        {
+            native::ProbeResult pr = native::probe_stream_url_detail(url);
+            if (pr.ok)
+            {
+                record_resolver(ResolverPath::Python, true, py_ms);
+                return finish_ok(StreamProvider::Python, url);
+            }
+            record_resolver(ResolverPath::Python, false, py_ms);
+            add_failure(StreamProvider::Python, classify_probe_failure(pr),
+                        probe_failure_detail(pr));
+        }
+    }
+
+    // ---- Direct yt-dlp subprocess (last resort) ----
+    if (start_provider <= (int)StreamProvider::DirectYtdlp)
+    {
+        std::string ytdlp_error;
+        std::string url = direct_ytdlp_stream(video_id, ytdlp_error);
+        if (url.empty())
+        {
+            add_failure(StreamProvider::DirectYtdlp,
+                        classify_stream_error(ytdlp_error), ytdlp_error);
+        }
+        else
+        {
+            native::ProbeResult pr = native::probe_stream_url_detail(url);
+            if (pr.ok)
+                return finish_ok(StreamProvider::DirectYtdlp, url);
+            add_failure(StreamProvider::DirectYtdlp, classify_probe_failure(pr),
+                        probe_failure_detail(pr));
+        }
+    }
+
+    const BackendErrKind final_kind = choose_final_kind(failures);
+    const std::string details = build_failure_details(failures);
+    out.provider = -1;
+    out.error.kind = final_kind;
+    out.error.message = details;
+    out.error.user_message = failure_user_message(final_kind, details);
+    fprintf(stderr, "[stream] %s could not resolve: %s\n", video_id.c_str(),
+            details.c_str());
+    return out;
 }
 
 // Drop every native resolver cooldown and the cached watch-page session. A
@@ -5529,10 +6282,9 @@ static std::string try_native_stream(const std::string &video_id)
 // playback, so a fresh resolve after a player load failure does the same.
 static void reset_native_resolver_state()
 {
-    g_native_stream_failures.store(0, std::memory_order_relaxed);
-    g_native_stream_cooldown_ms.store(0, std::memory_order_relaxed);
-    g_web_failures.store(0, std::memory_order_relaxed);
     g_web_cooldown_ms.store(0, std::memory_order_relaxed);
+    g_visionos_failures.store(0, std::memory_order_relaxed);
+    g_visionos_cooldown_ms.store(0, std::memory_order_relaxed);
     native::reset_session();
 }
 
@@ -5541,38 +6293,37 @@ static thread_local bool g_fetch_native_fallback = false;
 std::string fetch_stream_url(const std::string &video_id)
 {
     g_fetch_native_fallback = false;
+    g_stream_exhausted.store(false, std::memory_order_relaxed);
     if (is_local_media_id(video_id))
         return ""; // a file, not a stream
-    if (native_backend_enabled() && native::http_available())
+    StreamResolution result =
+        resolve_stream_pipeline(video_id, 0, false, BackendRoute::Play);
+    if (result.url.empty())
     {
-        if (std::string native_url = try_native_stream(video_id); !native_url.empty())
-            return native_url;
-        // Native is on but refused this track (or is in its cooldown): the
-        // stream will come from yt-dlp. The UI shows this once.
-        g_fetch_native_fallback = true;
+        g_stream_exhausted.store(true, std::memory_order_relaxed);
+        store_global_backend_error(result.error);
+        return "";
     }
-    const auto t0 = std::chrono::steady_clock::now();
-    std::string response = send_play_command("play " + video_id);
-    const long long py_ms = (long long)std::chrono::duration_cast<
-                                std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - t0)
-                                .count();
-    std::string url;
-    if (response.find("\"error\"") == std::string::npos)
-    {
-        // Guard against a stale reply from the previous command (see the timeout
-        // resync in send_command_on): never hand another track's URL to mpv.
-        const std::string id = json_get_string(response, "id");
-        if (id.empty() || id == video_id)
-            url = json_get_string(response, "url");
-    }
-    record_resolver(ResolverPath::Python, !url.empty(), py_ms);
-    return url;
+    clear_global_backend_error();
+    remember_stream_provider(video_id, result.provider);
+    g_fetch_native_fallback =
+        result.provider >= (int)StreamProvider::Python;
+    return result.url;
 }
 
 bool fetch_used_native_fallback()
 {
     return g_fetch_native_fallback;
+}
+
+bool fetch_stream_resolution_exhausted()
+{
+    return g_stream_exhausted.load(std::memory_order_relaxed);
+}
+
+bool fetch_stream_has_next_provider(const std::string &video_id)
+{
+    return last_stream_provider(video_id) + 1 < kStreamProviderCount;
 }
 
 bool benchmark_resolve(const std::string &video_id, ResolverPath path,
@@ -5627,71 +6378,71 @@ bool benchmark_resolve(const std::string &video_id, ResolverPath path,
     return ok;
 }
 
-// Speculative prefetch variant: goes to the dedicated prefetch backend
-// channel, leaving searches/metadata and the foreground play channel free.
-// The channel processes commands serially, which also self-throttles the
-// prefetch rate.
+static std::string resolve_prefetch_stream_url(const std::string &video_id,
+                                               BackendRoute route)
+{
+    if (video_id.empty() || is_local_media_id(video_id))
+        return "";
+    StreamResolution result = resolve_stream_pipeline(video_id, 0, false, route);
+    if (result.url.empty())
+        return "";
+    remember_stream_provider(video_id, result.provider);
+    return result.url;
+}
+
+// Speculative prefetch variant: native/direct stages run on this worker and
+// any Python-backend stage goes to the dedicated prefetch channel, leaving
+// searches/metadata and the foreground play channel free.
 std::string fetch_stream_url_prefetch(const std::string &video_id)
 {
-    if (is_local_media_id(video_id))
-        return "";
-    // Without Python the prefetch worker does not exist; warm the URL on the
-    // native resolver instead so crossfade/gapless still gets a stream.
-    if (!g_python_backend_enabled.load(std::memory_order_relaxed))
-        return try_native_stream(video_id);
-    std::string response = send_prefetch_command("play " + video_id);
-    if (response.find("\"error\"") != std::string::npos)
-        return "";
-    const std::string id = json_get_string(response, "id");
-    if (!id.empty() && id != video_id)
-        return "";
-    return json_get_string(response, "url");
+    return resolve_prefetch_stream_url(video_id, BackendRoute::Prefetch);
 }
 
 std::string fetch_stream_url_fresh(const std::string &video_id)
 {
     g_fetch_native_fallback = false;
+    g_stream_exhausted.store(false, std::memory_order_relaxed);
     if (is_local_media_id(video_id))
         return "";
     // A fresh resolve follows an mpv load failure, so the URL it was handed
-    // was refused at playback. Keep the fast native path first, but rotate
-    // the watch-page session and verify the resolved URL with a cheap range
-    // probe before handing it to mpv again. The old session can keep issuing
-    // googlevideo URLs that 403; one retry with a new session usually yields a
-    // playable one without touching the slow yt-dlp path. Python is only the
-    // last resort if native still cannot produce a playable URL.
+    // was refused at playback. Advance to the next provider instead of
+    // retrying the same one; the pipeline still validates every candidate
+    // with mpv's exact open-ended Range.
+    const int last = last_stream_provider(video_id);
+    const int start = last < 0 ? 0 : last + 1;
+    if (start >= kStreamProviderCount)
+    {
+        BackendError err;
+        err.kind = BackendErrKind::Blocked;
+        err.message = "All stream providers were already tried";
+        err.user_message =
+            "Every stream source failed for this track. Check that it is "
+            "available and try again.";
+        store_global_backend_error(err);
+        g_stream_exhausted.store(true, std::memory_order_relaxed);
+        return "";
+    }
     reset_native_resolver_state();
-    if (native_backend_enabled() && native::http_available())
+    StreamResolution result =
+        resolve_stream_pipeline(video_id, start, true, BackendRoute::Play);
+    if (result.url.empty())
     {
-        for (int attempt = 0; attempt < 2; ++attempt)
-        {
-            std::string native_url = try_native_stream(video_id);
-            if (native_url.empty())
-                break;
-            if (native::probe_stream_url(native_url))
-                return native_url;
-            fprintf(stderr,
-                    "[native] fresh %s: resolved URL rejected by probe (attempt %d)\n",
-                    video_id.c_str(), attempt + 1);
-            reset_native_resolver_state();
-        }
+        // No provider after this point is usable for this playback incident;
+        // mark the chain exhausted so the player error handler reports the
+        // actual reason instead of cycling again.
+        remember_stream_provider(video_id, (int)StreamProvider::DirectYtdlp);
+        g_stream_exhausted.store(true, std::memory_order_relaxed);
+        store_global_backend_error(result.error);
+        return "";
     }
-    g_fetch_native_fallback = true;
-    const auto t0 = std::chrono::steady_clock::now();
-    std::string response = send_play_command("play_fresh " + video_id);
-    const long long py_ms = (long long)std::chrono::duration_cast<
-                                std::chrono::milliseconds>(
-                                std::chrono::steady_clock::now() - t0)
-                                .count();
-    std::string url;
-    if (response.find("\"error\"") == std::string::npos)
-    {
-        const std::string id = json_get_string(response, "id");
-        if (id.empty() || id == video_id)
-            url = json_get_string(response, "url");
-    }
-    record_resolver(ResolverPath::Python, !url.empty(), py_ms);
-    return url;
+    clear_global_backend_error();
+    remember_stream_provider(video_id, result.provider);
+    g_fetch_native_fallback =
+        result.provider >= (int)StreamProvider::Python;
+    fprintf(stderr, "[stream] %s fresh resolve advanced to %s\n",
+            video_id.c_str(), provider_label(
+                (StreamProvider)result.provider).c_str());
+    return result.url;
 }
 
 VideoStreamUrls fetch_video_stream_urls(const std::string &video_id, bool fresh, int max_height,
@@ -5717,6 +6468,7 @@ VideoStreamUrls fetch_video_stream_urls(const std::string &video_id, bool fresh,
     out.video = json_get_string(response, "video");
     out.audio = json_get_string(response, "audio");
     out.error = json_get_string(response, "error");
+    out.retry = jsonutil::get_bool(response, "retry");
     return out;
 }
 
@@ -5825,29 +6577,49 @@ std::unordered_map<std::string, std::string> fetch_stream_urls_prefetch(
     const std::vector<std::string> &video_ids, bool background)
 {
     std::unordered_map<std::string, std::string> urls;
-    std::string cmd = "prefetch";
+    std::vector<std::string> ids;
     for (const std::string &id : video_ids)
     {
-        if (id.empty() || is_local_media_id(id))
-            continue;
-        cmd += " " + id;
+        if (!id.empty() && !is_local_media_id(id))
+            ids.push_back(id);
     }
-    if (cmd == "prefetch")
+    if (ids.empty())
         return urls;
-    // Interactive warmups (hover/hero) use the dedicated prefetch worker;
-    // page/queue warmups go to the background meta worker so they never sit
-    // in front of a click. A background batch waits for its worker rather than
-    // ever landing on main.
-    std::string response =
-        background ? send_background_command(cmd) : send_prefetch_command(cmd);
-    if (response.empty() || response.find("\"error\"") != std::string::npos)
-        return urls;
-    for_each_json_array_object(response, [&](const std::string &obj) {
-        const std::string id = json_get_string(obj, "id");
-        const std::string url = json_get_string(obj, "url");
-        if (!id.empty() && !url.empty())
-            urls[id] = url;
-    });
+
+    // Run the same validated provider chain as foreground playback, with a
+    // small per-call worker pool. Python stages serialize on the background
+    // channel; VisionOS/WEB/direct stages proceed in parallel. This avoids
+    // the old prefetch path bypassing the fallback chain entirely.
+    std::mutex result_mutex;
+    std::mutex index_mutex;
+    std::size_t next = 0;
+    const std::size_t workers = std::min<std::size_t>(4, ids.size());
+    std::vector<std::thread> threads;
+    threads.reserve(workers);
+    const BackendRoute route =
+        background ? BackendRoute::Background : BackendRoute::Prefetch;
+    for (std::size_t w = 0; w < workers; ++w)
+    {
+        threads.emplace_back([&]() {
+            for (;;)
+            {
+                std::string id;
+                {
+                    std::lock_guard<std::mutex> lock(index_mutex);
+                    if (next >= ids.size())
+                        return;
+                    id = ids[next++];
+                }
+                const std::string url = resolve_prefetch_stream_url(id, route);
+                if (url.empty())
+                    continue;
+                std::lock_guard<std::mutex> lock(result_mutex);
+                urls[id] = url;
+            }
+        });
+    }
+    for (std::thread &t : threads)
+        t.join();
     return urls;
 }
 

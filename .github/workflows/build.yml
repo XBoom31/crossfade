@@ -126,7 +126,7 @@ jobs:
           cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug -DCROSSFADE_BUILD_TESTS=ON \
             -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
-          cmake --build build-asan -j2 --target test_party_link test_party_queue test_party_util test_party_tunnel test_library test_crossfade test_loudness test_search_top test_cache test_json test_session test_playlists test_settings test_studio_project test_tasks test_version_compare test_sha256 test_update_apply test_room_eq test_rooms test_bans crossfade-align test_align test_sync_scheduler test_automix test_mix_cli test_dual_mpv
+          cmake --build build-asan -j2 --target test_party_link test_party_queue test_party_util test_party_tunnel test_auth_store test_library test_crossfade test_loudness test_search_top test_cache test_json test_session test_playlists test_settings test_studio_project test_tasks test_version_compare test_sha256 test_update_apply test_room_eq test_rooms test_bans crossfade-align test_align test_sync_scheduler test_automix test_mix_cli test_dual_mpv
           ctest --test-dir build-asan --output-on-failure
       - name: Verify binary exists
         run: test -x ./build/crossfade && test -x ./build/crossfade-align
@@ -185,7 +185,7 @@ jobs:
           cp -L build/libonnxruntime.so* "$STAGE/usr/bin/" 2>/dev/null || true
           cp scripts/crossfade-login "$STAGE/usr/bin/"
           mkdir -p "$STAGE/usr/share/crossfade/scripts"
-          cp scripts/crossfade-login-helper.py scripts/crossfade-export-playlist.py scripts/bootstrap-venv.sh scripts/fetch-js-runtime.sh "$STAGE/usr/share/crossfade/scripts/"
+          cp scripts/crossfade-login-helper.py scripts/crossfade-export-playlist.py scripts/bootstrap-venv.sh scripts/fetch-js-runtime.sh scripts/fetch-autosync-models.py "$STAGE/usr/share/crossfade/scripts/"
           cp p100-backend.py p100-backend-oauth.py requirements.txt LICENSE THIRD-PARTY-NOTICES.md "$STAGE/usr/share/crossfade/"
           mkdir -p "$STAGE/usr/share/crossfade/py"
           cp -r py/cf_backend "$STAGE/usr/share/crossfade/py/"
@@ -219,7 +219,7 @@ jobs:
           chmod +x AppDir/usr/bin/crossfade
           cp p100-backend.py p100-backend-oauth.py requirements.txt AppDir/usr/share/crossfade/
           mkdir -p AppDir/usr/share/crossfade/scripts
-          cp scripts/crossfade-login-helper.py scripts/crossfade-export-playlist.py scripts/bootstrap-venv.sh scripts/fetch-js-runtime.sh AppDir/usr/share/crossfade/scripts/
+          cp scripts/crossfade-login-helper.py scripts/crossfade-export-playlist.py scripts/bootstrap-venv.sh scripts/fetch-js-runtime.sh scripts/fetch-autosync-models.py AppDir/usr/share/crossfade/scripts/
           mkdir -p AppDir/usr/share/crossfade/py
           cp -r py/cf_backend AppDir/usr/share/crossfade/py/
           cp LICENSE THIRD-PARTY-NOTICES.md AppDir/usr/share/crossfade/
@@ -289,7 +289,7 @@ jobs:
           cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer"
-          cmake --build build-tsan -j2 --target test_party_link test_party_queue test_party_util test_party_tunnel test_library test_crossfade test_loudness test_search_top test_cache test_json test_session test_playlists test_settings test_studio_project test_tasks test_version_compare test_sha256 test_update_apply test_room_eq test_rooms test_bans crossfade-align test_align test_sync_scheduler test_automix test_mix_cli test_dual_mpv
+          cmake --build build-tsan -j2 --target test_party_link test_party_queue test_party_util test_party_tunnel test_auth_store test_library test_crossfade test_loudness test_search_top test_cache test_json test_session test_playlists test_settings test_studio_project test_tasks test_version_compare test_sha256 test_update_apply test_room_eq test_rooms test_bans crossfade-align test_align test_sync_scheduler test_automix test_mix_cli test_dual_mpv
           TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-tsan --output-on-failure
 
   python:
@@ -302,9 +302,11 @@ jobs:
       - name: Install linters
         run: python -m pip install --upgrade pip ruff
       - name: Compile backends
-        run: python -m py_compile p100-backend.py p100-backend-oauth.py py/cf_backend/core.py py/cf_backend/login.py scripts/crossfade-login-helper.py tests/test_backend_protocol.py tests/test_login.py tests/test_spotify_match.py
+        run: python -m py_compile p100-backend.py p100-backend-oauth.py py/cf_backend/core.py py/cf_backend/login.py scripts/crossfade-login-helper.py scripts/fetch-autosync-models.py tests/test_fetch_models.py tests/test_backend_protocol.py tests/test_login.py tests/test_spotify_match.py
       - name: Lint (syntax/undefined names)
-        run: ruff check --select E9,F63,F7,F82 p100-backend.py p100-backend-oauth.py py/cf_backend scripts/crossfade-login-helper.py tests/test_backend_protocol.py tests/test_login.py tests/test_spotify_match.py
+        run: ruff check --select E9,F63,F7,F82 p100-backend.py p100-backend-oauth.py py/cf_backend scripts/crossfade-login-helper.py scripts/fetch-autosync-models.py tests/test_fetch_models.py tests/test_backend_protocol.py tests/test_login.py tests/test_spotify_match.py
+      - name: Auto-Sync model manifest test
+        run: python tests/test_fetch_models.py
       - name: Protocol regression test
         run: python tests/test_backend_protocol.py
       - name: Sign-in regression test
@@ -424,7 +426,7 @@ jobs:
           New-Item -ItemType Directory -Path "$root/share/crossfade/py" -Force | Out-Null
           Copy-Item py/cf_backend "$root/share/crossfade/py/cf_backend" -Recurse
           New-Item -ItemType Directory -Path "$root/share/crossfade/scripts" -Force | Out-Null
-          Copy-Item scripts/crossfade-login-helper.py, scripts/crossfade-export-playlist.py "$root/share/crossfade/scripts/"
+          Copy-Item scripts/crossfade-login-helper.py, scripts/crossfade-export-playlist.py, scripts/fetch-autosync-models.py "$root/share/crossfade/scripts/"
           Copy-Item assets/fonts "$root/share/crossfade/assets/fonts" -Recurse
           New-Item -ItemType Directory -Path "$root/share/crossfade/runtime" -Force | Out-Null
           Copy-Item runtime/ejs "$root/share/crossfade/runtime/ejs" -Recurse

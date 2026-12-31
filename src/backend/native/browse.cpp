@@ -116,7 +116,9 @@ struct WebAuth
 
 std::string sapisid_hash(const WebAuth &auth)
 {
-    const std::string sapisid = cookie_value(auth.cookie, "SAPISID");
+    std::string sapisid = cookie_value(auth.cookie, "SAPISID");
+    if (sapisid.empty())
+        sapisid = cookie_value(auth.cookie, "__Secure-3PAPISID");
     if (sapisid.empty())
         return {};
     const long long ts = (long long)std::time(nullptr);
@@ -245,6 +247,37 @@ bool web_call(const std::string &endpoint, const std::string &fields, WebReply &
         error = reply.trace.error;
         record_trace(reply.trace);
         return false;
+    }
+    // Every WEB_REMIX reply carries GFEEDBACK logged_in. Use it to notice a
+    // session that Google no longer accepts instead of waiting for the next
+    // scheduled check; anonymous public calls skip this because there is no
+    // stored cookie file to invalidate.
+    if (auth_cookie_available())
+    {
+        const jsonv::Value &tracking =
+            reply.root["responseContext"]["serviceTrackingParams"];
+        if (tracking.is_array())
+        {
+            for (std::size_t s = 0; s < tracking.size(); ++s)
+            {
+                const jsonv::Value &svc = tracking.at(s);
+                if (svc.str("service") != "GFEEDBACK")
+                    continue;
+                const jsonv::Value &params = svc["params"];
+                for (std::size_t i = 0; i < params.size(); ++i)
+                {
+                    const jsonv::Value &param = params.at(i);
+                    if (param.str("key") != "logged_in")
+                        continue;
+                    const std::string value = param.str("value");
+                    if (value == "1")
+                        auth_note_server_logged_in(true);
+                    else if (value == "0")
+                        auth_note_server_logged_in(false);
+                    break;
+                }
+            }
+        }
     }
     reply.trace.total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - start)
@@ -4607,10 +4640,28 @@ bool prefetch_urls(const std::vector<std::string> &video_ids, std::string &json,
                 if (i >= ids.size())
                     break;
                 const StreamResult result = resolve_audio(ids[i]);
-                if (!result.ok || result.url.empty())
+                if (!result.ok)
+                    continue;
+                std::string url;
+                if (!result.hls && !result.url.empty() &&
+                    probe_stream_url_detail(result.url).ok)
+                    url = result.url;
+                else
+                {
+                    const std::string master =
+                        result.hls_master_url.empty()
+                            ? (result.hls ? result.url : "")
+                            : result.hls_master_url;
+                    std::string audio_url, hls_error;
+                    if (!master.empty() &&
+                        resolve_hls_audio(master, audio_url, hls_error) &&
+                        probe_stream_url_detail(audio_url).ok)
+                        url = audio_url;
+                }
+                if (url.empty())
                     continue;
                 std::lock_guard<std::mutex> lock(mutex);
-                urls.emplace_back(ids[i], result.url);
+                urls.emplace_back(ids[i], url);
             }
         });
     for (std::thread &t : threads)
@@ -5029,6 +5080,40 @@ bool episodes_later(std::string &json, std::string &error)
     json = out;
     finish_trace(reply, "EPISODES", (int)items.size());
     return true;
+}
+
+bool verify_auth_session(bool &signed_in, std::string &error)
+{
+    WebReply reply;
+    if (!web_call("account/account_menu", "", reply, error))
+        return false;
+    const jsonv::Value &tracking =
+        reply.root["responseContext"]["serviceTrackingParams"];
+    if (tracking.is_array())
+    {
+        for (std::size_t s = 0; s < tracking.size(); ++s)
+        {
+            const jsonv::Value &svc = tracking.at(s);
+            if (svc.str("service") != "GFEEDBACK")
+                continue;
+            const jsonv::Value &params = svc["params"];
+            for (std::size_t i = 0; i < params.size(); ++i)
+            {
+                const jsonv::Value &param = params.at(i);
+                if (param.str("key") != "logged_in")
+                    continue;
+                const std::string value = param.str("value");
+                if (value == "1" || value == "0")
+                {
+                    signed_in = value == "1";
+                    auth_note_server_logged_in(signed_in);
+                    return true;
+                }
+            }
+        }
+    }
+    error = "account menu reply has no login state";
+    return false;
 }
 
 } // namespace native

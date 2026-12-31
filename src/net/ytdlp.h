@@ -214,12 +214,20 @@ struct BackendError
 {
     BackendErrKind kind = BackendErrKind::None;
     std::string message; // raw backend text (may be multi-line)
+    // Optional precise user-facing sentence (stream resolver failures include
+    // the actual provider errors instead of a generic connection message).
+    std::string user_message;
 
-    bool ok() const { return kind != BackendErrKind::None || !message.empty(); }
+    bool ok() const
+    {
+        return kind != BackendErrKind::None || !message.empty() ||
+               !user_message.empty();
+    }
     void clear()
     {
         kind = BackendErrKind::None;
         message.clear();
+        user_message.clear();
     }
     explicit operator bool() const { return ok(); }
 };
@@ -689,6 +697,12 @@ std::unordered_map<std::string, std::string> fetch_stream_urls_prefetch(
 // Same, but bypass and replace the backend's cached URL (used after a
 // player-side load failure, which often means the googlevideo URL expired).
 std::string fetch_stream_url_fresh(const std::string &video_id);
+// True when the last foreground resolve already tried every provider, so a
+// player load failure must report the error instead of retrying again.
+bool fetch_stream_resolution_exhausted();
+// True when another provider remains after the last URL handed to mpv for
+// this track; a player load failure can advance instead of repeating it.
+bool fetch_stream_has_next_provider(const std::string &video_id);
 
 // Video stream pair for the main-area video surface. Both URLs belong to the
 // same video id: `video` is a video-only stream, `audio` (may be empty) the

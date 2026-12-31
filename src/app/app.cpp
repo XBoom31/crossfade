@@ -41,6 +41,7 @@
 #include "paths.h"
 #include "ytdlp.h"
 #include "backend/native/auth_store.h"
+#include "backend/native/browse.h"
 #include "mpvplayer.h"
 #include "video_surface.h"
 #include "local_audio.h"
@@ -138,6 +139,15 @@ static void handle_accent_signal(int)
 static std::atomic<int> g_warm_command{0};
 static std::atomic<int> g_tray_command{0};
 static std::atomic<bool> g_sdl_ready{false};
+// Steady-clock ms when the next YouTube session check/rotation is due. Zero
+// means "check on the next pass" (startup or a fresh sign-in).
+static std::atomic<long long> g_auth_next_check_ms{0};
+static long long auth_steady_now_ms()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 // A maximised window puts its bottom bar inside the shell's dock autohide
 // input region. Track that condition so the layout can reserve a small
 // inactive band and keep the transport buttons clickable.
@@ -632,6 +642,16 @@ void show_notification(const std::string &title, const std::string &body, const 
     }
     g_notify_cv.notify_one();
 #endif
+}
+
+void show_track_notification(const std::string &title, const std::string &body,
+                             const std::string &icon_path)
+{
+    // The open window already shows the incoming track (bottom bar, queue,
+    // MPRIS/Discord); only notify when the app is minimized or hidden in tray.
+    if (!g_window_hidden)
+        return;
+    show_notification(title, body, icon_path);
 }
 
 // ----------------------------------------------------------------------
@@ -1302,6 +1322,99 @@ static void apply_window_chrome(SDL_Window *window)
 }
 #endif
 
+// Shared visual colour morph for the accent and ambient backdrop during an
+// audio crossfade. Computed once per frame before either consumer: the
+// incoming cover can still be decoding when the fade starts, so we hold the
+// outgoing colour rather than flashing the configured default accent.
+static void update_crossfade_cover_colors(AppState &state)
+{
+    struct MorphState
+    {
+        bool active = false;
+        std::string key;
+        ImVec4 from = ImVec4(0.43f, 0.70f, 0.81f, 1.0f);
+        ImVec4 to = ImVec4(0.43f, 0.70f, 0.81f, 1.0f);
+        ImVec4 default_accent = ImVec4(0.43f, 0.70f, 0.81f, 1.0f);
+        bool have_to = false;
+        bool to_accent = false;
+        float to_ready_progress = 0.0f;
+    };
+    static MorphState s;
+
+    if (!state.crossfade_active || !state.playing)
+    {
+        s.active = false;
+        state.crossfade_color_active = false;
+        state.crossfade_color_mix = 0.0f;
+        return;
+    }
+
+    const std::string from_url = state.crossfade_from_track.thumbnail_url;
+    const std::string to_url = state.current_thumbnail_url;
+    const std::string key = state.crossfade_from_track.id + "|" +
+                            state.current_track_id + "|" + from_url + "|" + to_url;
+    // Cheap when already cached/loading; also decodes cached covers right here.
+    if (!from_url.empty())
+        texture_info(from_url);
+    if (!to_url.empty())
+        texture_info(to_url);
+
+    if (!s.active || s.key != key)
+    {
+        s = MorphState{};
+        s.active = true;
+        s.key = key;
+        s.default_accent = accent_default_color(state.settings);
+        const TextureColor from = texture_dominant_color(from_url);
+        if (from.ready)
+            s.from = from.valid ? ImVec4(from.r, from.g, from.b, 1.0f)
+                                : s.default_accent;
+        else
+            s.from = g_accent; // currently shown outgoing cover/accent
+        if (!to_url.empty())
+        {
+            const TextureColor to = texture_dominant_color(to_url);
+            if (to.ready)
+            {
+                s.have_to = true;
+                s.to_accent = !to.valid;
+                s.to = to.valid ? ImVec4(to.r, to.g, to.b, 1.0f)
+                                : s.default_accent;
+                s.to_ready_progress =
+                    std::clamp(state.crossfade_progress, 0.0f, 0.999f);
+            }
+        }
+    }
+    else if (!s.have_to && !to_url.empty())
+    {
+        const TextureColor to = texture_dominant_color(to_url);
+        if (to.ready)
+        {
+            s.have_to = true;
+            s.to_accent = !to.valid;
+            s.to = to.valid ? ImVec4(to.r, to.g, to.b, 1.0f)
+                            : s.default_accent;
+            s.to_ready_progress =
+                std::clamp(state.crossfade_progress, 0.0f, 0.999f);
+        }
+    }
+
+    state.crossfade_color_active = true;
+    state.crossfade_color_from = s.from;
+    state.crossfade_color_to = s.have_to ? s.to : s.from;
+    state.crossfade_color_to_ready = s.have_to;
+    state.crossfade_color_to_accent = s.have_to && s.to_accent;
+    float mix = 0.0f;
+    if (s.have_to)
+    {
+        const float p = std::clamp(state.crossfade_progress, 0.0f, 1.0f);
+        const float start = std::clamp(s.to_ready_progress, 0.0f, 0.999f);
+        const float local = std::clamp((p - start) / (1.0f - start), 0.0f, 1.0f);
+        mix = local * local * (3.0f - 2.0f * local);
+    }
+    state.crossfade_color_mix = mix;
+}
+
 // "Accent follows the cover": drive g_accent from the playing track's
 // dominant colour, lifted the same way the ambient backdrop lifts it so the
 // two always agree. Runs once a frame; only re-derives the palette when the
@@ -1320,8 +1433,40 @@ static void apply_cover_accent(AppState &state)
                          std::fabs(a.z - b.z)});
     };
 
+    if (state.settings.accent_from_cover && state.playing &&
+        state.crossfade_active && state.crossfade_color_active)
+    {
+        const float t = state.crossfade_color_mix;
+        ImVec4 target(
+            state.crossfade_color_from.x +
+                (state.crossfade_color_to.x - state.crossfade_color_from.x) * t,
+            state.crossfade_color_from.y +
+                (state.crossfade_color_to.y - state.crossfade_color_from.y) * t,
+            state.crossfade_color_from.z +
+                (state.crossfade_color_to.z - state.crossfade_color_from.z) * t,
+            1.0f);
+        const float peak = std::max({target.x, target.y, target.z});
+        if (peak > 0.001f && peak < 0.76f)
+        {
+            const float k = 0.76f / peak;
+            target.x = std::min(1.0f, target.x * k);
+            target.y = std::min(1.0f, target.y * k);
+            target.z = std::min(1.0f, target.z * k);
+        }
+        s_active = true;
+        s_have_shown = true;
+        s_default_valid = false;
+        s_shown = target;
+        accent_set_base(target);
+        ui_theme_refresh_accent();
+        ui_anim_request();
+        state.repaint_requested = true;
+        return;
+    }
+
     ImVec4 target;
     bool have = false;
+    bool cover_pending = false;
     if (state.settings.accent_from_cover && state.playing &&
         !state.current_thumbnail_url.empty())
     {
@@ -1330,6 +1475,12 @@ static void apply_cover_accent(AppState &state)
         {
             target = ImVec4(cover.r, cover.g, cover.b, 1.0f);
             have = true;
+        }
+        else if (!cover.ready)
+        {
+            // Still decoding the incoming/all track cover: hold the current
+            // accent instead of flashing the configured default colour.
+            cover_pending = true;
         }
         // During an automatic crossfade the incoming cover is already
         // published, so blending the two dominant colours over the same
@@ -1351,6 +1502,8 @@ static void apply_cover_accent(AppState &state)
             }
         }
     }
+    if (cover_pending)
+        return;
     // We own the accent while a cover drives it *and* while it glides back
     // to the configured colour, so pausing/stopping no longer snaps.
     if (!have && !s_active)
@@ -2767,7 +2920,9 @@ int app_run(int argc, char **argv)
                                  g_state.current_tab != Tab::Settings &&
                                  (g_state.search_buffer[0] || g_state.search_draft[0] ||
                                   g_state.local_search_active ||
-                                  g_state.artist_search_active))
+                                  g_state.artist_search_active ||
+                                  g_state.artist_search_buffer[0] ||
+                                  g_state.podcast_search_buffer[0]))
                             ui_reset_search(g_state);
                         else
                             ui_go_back(g_state);
@@ -3729,6 +3884,8 @@ int app_run(int argc, char **argv)
             if (g_state.auth_refresh_requested)
             {
                 g_state.auth_refresh_requested = false;
+                native::auth_reset_session_state();
+                g_auth_next_check_ms.store(0, std::memory_order_relaxed);
                 cancel_backend_startup();
                 if (backend_boot_thread.joinable())
                     backend_boot_thread.join();
@@ -4088,29 +4245,63 @@ int app_run(int argc, char **argv)
                     {
                         DLOG("auth file changed; restarting backend");
                         g_state.auth_refresh_requested = true;
+                        g_auth_next_check_ms.store(0, std::memory_order_relaxed);
                         last_auth_mtime = mtime;
                         last_auth_mtime_known = true;
                     }
                 }
 
                 // Keep the copied browser session alive. Google rotates
-                // PSIDTS/SIDCC/RTS cookies during browser use; the runtime
-                // cookie jar learns the new values from these responses.
+                // *PSIDTS through accounts.youtube.com/RotateCookies every
+                // 10 minutes; the native session manager is the single writer
+                // of that jar, and follows the cadence the server returns.
                 // Run off the UI thread and keep browser.json itself untouched
                 // so the auth-file watcher does not restart the backend.
-                static auto next_cookie_refresh =
-                    std::chrono::steady_clock::now() + std::chrono::seconds(30);
-                const auto cookie_now = std::chrono::steady_clock::now();
-                if (cookie_now >= next_cookie_refresh)
+                const long long cookie_now_ms = auth_steady_now_ms();
+                if (g_state.settings.auth_mode != "oauth" &&
+                    cookie_now_ms >=
+                        g_auth_next_check_ms.load(std::memory_order_relaxed))
                 {
-                    next_cookie_refresh = cookie_now + std::chrono::minutes(15);
-                    if (g_state.settings.auth_mode != "oauth")
-                    {
-                        tasks::spawn("cookie-keepalive", []() {
-                            std::string error;
-                            native::auth_refresh_session(&error);
-                        });
-                    }
+                    // Provisional guard against spawning twice while the task
+                    // is in flight; the worker replaces it with the real delay.
+                    g_auth_next_check_ms.store(cookie_now_ms + 60000,
+                                               std::memory_order_relaxed);
+                    tasks::spawn("cookie-keepalive", []() {
+                        auto reschedule = [](int seconds) {
+                            g_auth_next_check_ms.store(
+                                auth_steady_now_ms() +
+                                    (long long)std::max(1, seconds) * 1000,
+                                std::memory_order_relaxed);
+                            g_state.repaint_requested.store(true,
+                                                            std::memory_order_relaxed);
+                        };
+                        bool signed_in = false;
+                        std::string error;
+                        if (!native::verify_auth_session(signed_in, error))
+                        {
+                            reschedule(60);
+                            return;
+                        }
+                        if (!signed_in)
+                        {
+                            native::auth_note_server_logged_in(false);
+                            reschedule(300);
+                            return;
+                        }
+                        native::auth_note_server_logged_in(true);
+                        native::AuthRefreshResult rotated =
+                            native::auth_refresh_session();
+                        if (rotated.rejected)
+                        {
+                            native::auth_set_session_state(
+                                native::AuthSessionState::SignedOut);
+                            reschedule(300);
+                            return;
+                        }
+                        reschedule(rotated.next_interval_sec > 0
+                                       ? rotated.next_interval_sec
+                                       : 600);
+                    });
                 }
 
                 // Periodic cover sweep: heals downloads whose cover fetch
@@ -4364,6 +4555,7 @@ int app_run(int argc, char **argv)
                 g_state.crossfade_duration = 0.0;
             }
 
+            update_crossfade_cover_colors(g_state);
             ui_backdrop_update(g_state);
             apply_cover_accent(g_state);
             ui_backdrop_draw();

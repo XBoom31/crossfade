@@ -188,6 +188,12 @@ void ui_draw_cover(ImDrawList *dl, const std::string &url, ImVec2 pmin, ImVec2 p
                    float rounding, float alpha, UiIcon fallback, const char *scope = "",
                    bool instant = false, bool skip_texture_fade = false);
 
+// Styled pill-shaped local search/filter field used by pages that keep their
+// own filter (Playlists, Downloads, Podcasts, Artists...). Returns true when
+// the text changed or the clear button was clicked.
+bool ui_filter_field(const char *id, const char *hint, char *buf, size_t buf_size,
+                     float width);
+
 // Small outlined pill for hero metadata; returns its width.
 float ui_meta_chip(ImDrawList *dl, const UiMetrics &m, const char *text, ImVec2 pos,
                    bool accent, float alpha);
