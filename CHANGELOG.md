@@ -2,6 +2,18 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.8.8 - 2027-01-02
+
+### Fixes
+
+- **Auto-Sync no longer freezes the UI.** The idle library backfill and
+  up-next scheduler scans moved off the main thread. They previously re-read
+  lyric/alignment/negative caches and wrote temp alignment inputs synchronously
+  every ~30 s (up to ~1 s of an app-wide "Not Responding" window), which matched
+  the periodic freezes users saw while switching tabs or letting it idle. The
+  scans now run on a background worker and only hand finished jobs back to the
+  main thread for cheap, deduplicating enqueues.
+
 ## 0.8.7 - 2027-01-01
 
 ### Fixes
