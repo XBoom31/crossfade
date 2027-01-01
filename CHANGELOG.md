@@ -2,6 +2,18 @@
 
 All notable changes to crossfade are documented here.
 
+## 0.8.7 - 2027-01-01
+
+### Fixes
+
+- **Auto-Sync models are provisioned after in-app updates.** When the required
+  CTC aligner, `vocab.json` or Beat This model is missing on Linux, crossfade
+  now downloads and verifies them in the background on startup (with status
+  and a manual **Download models** action in Settings -> Auto-Sync). The
+  provisioning script is also carried in the update fallback runtime directory,
+  so upgrades from 0.7.x get it too. Download failures are logged to
+  `models-provision.log` and shown as a toast.
+
 ## 0.8.6 - 2027-01-01
 
 ### Fixes

@@ -15,6 +15,7 @@
 #include "auto_sync.h"
 #include "align/align_cache.h"
 #include "align/align_onnx.h"
+#include "autosync_models.h"
 #include "align/align_pipeline.h"
 #include "playback/automix.h"
 #include "accent.h"
@@ -2972,9 +2973,30 @@ void draw_settings_panel(AppState &state)
                    "Voice diarization models (optional)",
                    s_model_status.embed_model.empty() ? s_model_status.seg_model
                                                       : s_model_status.embed_model);
-        settings_help("Installers fetch the MMS/wav2vec2 CTC aligner, vocab.json and beat model "
+        settings_help("crossfade fetches the MMS/wav2vec2 CTC aligner, vocab.json and beat model "
                       "here automatically; optional MDX-Net vocal/karaoke ONNX models with matching "
                       ".onnx.json metadata can still be placed in this folder manually.");
+        const std::string model_provision_status = autosync_models::status_text();
+        if (!model_provision_status.empty())
+        {
+            const bool is_error = !autosync_models::is_provisioning();
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() +
+                                   std::max(180.0f, ImGui::GetContentRegionAvail().x));
+            ImGui::TextColored(is_error ? ImVec4(0.95f, 0.56f, 0.35f, 1.0f) : ui_c().text_muted,
+                               "%s", model_provision_status.c_str());
+            ImGui::PopTextWrapPos();
+        }
+        if ((!s_model_status.align_ok || !s_model_status.vocab_ok) &&
+            autosync_models::script_available() && !autosync_models::is_provisioning())
+        {
+            if (ui_primary_button("Download models",
+                                  ImVec2(180.0f * m.layout_scale, m.control_h)))
+            {
+                autosync_models::provision_if_needed(true);
+                state.repaint_requested = true;
+            }
+            ImGui::SameLine(0.0f, m.space_2);
+        }
         if (ui_ghost_button("Open models folder", ImVec2(180.0f * m.layout_scale, m.control_h)))
             diagnostics::open_folder(models_dir);
 

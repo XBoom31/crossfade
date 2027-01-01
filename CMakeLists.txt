@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(crossfade VERSION 0.8.6 LANGUAGES C CXX)
+project(crossfade VERSION 0.8.7 LANGUAGES C CXX)
 
 # Public Discord application id for Rich Presence. Defaults to the built-in
 # crossfade app; set empty to disable it, or pass
@@ -283,6 +283,7 @@ set(SOURCES
     src/app/app_input.cpp
     src/app/app_playback.cpp
     src/app/app_workers.cpp
+    src/app/autosync_models.cpp
     src/app/playlist_export.cpp
     src/app/search_top.cpp
     src/app/warm_start.cpp

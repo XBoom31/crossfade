@@ -51,13 +51,20 @@ int main()
 
     // A staged release payload with the flat tarball layout.
     write(payload / "crossfade", "new-binary");
+    write(payload / "crossfade-align", "new-align");
+    write(payload / "libonnxruntime.so.1", "new-onnx");
     write(payload / "crossfade-login", "new-login");
     write(payload / "p100-backend.py", "new-backend");
     write(payload / "p100-backend-oauth.py", "new-oauth");
     write(payload / "requirements.txt", "ytmusicapi\n");
+    write(payload / "LICENSE", "license");
+    write(payload / "THIRD-PARTY-NOTICES.md", "notices");
     write(payload / "py" / "cf_backend" / "__init__.py", "new-python");
     write(payload / "scripts" / "crossfade-login-helper.py", "helper");
+    write(payload / "scripts" / "crossfade-export-playlist.py", "export");
+    write(payload / "scripts" / "fetch-autosync-models.py", "models");
     write(payload / "scripts" / "bootstrap-venv.sh", "#!/bin/sh\nexit 0\n");
+    write(payload / "runtime" / "ejs" / "core.min.js", "ejs");
     write(payload / "assets-fonts" / "Inter-Regular.ttf", "new-font");
     write(payload / "crossfade.desktop",
           "[Desktop Entry]\nName=crossfade\nExec=crossfade %U\n");
@@ -72,9 +79,24 @@ int main()
     const bool ok = update_apply::apply(target, stage.string(), version, asset, err);
     check(ok, err.empty() ? "prefix apply succeeds" : err.c_str());
     check(read(prefix / "bin" / "crossfade") == "new-binary", "binary replaced");
+    check(read(prefix / "bin" / "crossfade-align") == "new-align", "aligner replaced");
+    check(read(prefix / "bin" / "libonnxruntime.so.1") == "new-onnx",
+          "ONNX runtime installed");
     check(read(prefix / "bin" / "crossfade-login") == "new-login", "login helper replaced");
     check(read(prefix / "share" / "crossfade" / "p100-backend.py") == "new-backend",
           "backend replaced");
+    check(read(prefix / "share" / "crossfade" / "scripts" /
+               "fetch-autosync-models.py") == "models",
+          "model provisioning script installed");
+    check(read(prefix / "share" / "crossfade" / "scripts" /
+               "crossfade-export-playlist.py") == "export",
+          "playlist export script installed");
+    check(read(prefix / "share" / "crossfade" / "runtime" / "ejs" / "core.min.js") == "ejs",
+          "EJS runtime installed");
+    check(read(prefix / "share" / "crossfade" / "LICENSE") == "license",
+          "license installed");
+    check(read(prefix / "share" / "crossfade" / "THIRD-PARTY-NOTICES.md") == "notices",
+          "notices installed");
     check(read(prefix / "share" / "crossfade" / "venv" / "keep.txt") == "venv-data",
           "venv is preserved");
     check(!fs::exists(prefix / "share" / "crossfade" / "py" / "cf_backend" / "stale.py"),
@@ -103,12 +125,16 @@ int main()
     const fs::path flat_stage = root / "flat-stage";
     const fs::path flat_payload = flat_stage / "extracted" / top;
     write(flat_payload / "crossfade", "new-flat");
+    write(flat_payload / "crossfade-align", "new-flat-align");
+    write(flat_payload / "libonnxruntime.so.1", "flat-onnx");
     write(flat_payload / "p100-backend.py", "new-flat-backend");
     write(flat_payload / "assets-fonts" / "Inter-Regular.ttf", "flat-font");
     err.clear();
     check(update_apply::apply(flat_target, flat_stage.string(), version, asset, err),
           "flat apply succeeds");
     check(read(flat / "crossfade") == "new-flat", "flat binary replaced");
+    check(read(flat / "crossfade-align") == "new-flat-align", "flat aligner replaced");
+    check(read(flat / "libonnxruntime.so.1") == "flat-onnx", "flat ONNX runtime installed");
     check(read(flat / "p100-backend.py") == "new-flat-backend", "flat backend replaced");
     check(fs::exists(flat / "assets" / "fonts" / "Inter-Regular.ttf"),
           "flat fonts land where p100_asset_dir looks");

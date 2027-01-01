@@ -127,7 +127,7 @@ cmake --build build -j"$(nproc)"
 ./build/crossfade
 ```
 
-Optional: `scripts/fetch-onnxruntime.sh` (Linux) or `scripts/fetch-onnxruntime.ps1` (Windows) provisions ONNX Runtime for local Auto-Sync; `scripts/fetch-autosync-models.py` fetches the pinned Auto-Sync models into the config models folder (installers run it automatically; set `P100_SKIP_AUTOSYNC_MODELS=1` to skip); `scripts/fetch-js-runtime.sh` fetches the pinned Deno runtime. Offline Python wheels can be placed in `wheels/` for `./install.sh`. For a custom Discord Rich Presence application, pass `-DCROSSFADE_DISCORD_CLIENT_ID=<application-id>` (the built-in crossfade app id is used by default; `P100_DISCORD_CLIENT_ID` still overrides at runtime).
+Optional: `scripts/fetch-onnxruntime.sh` (Linux) or `scripts/fetch-onnxruntime.ps1` (Windows) provisions ONNX Runtime for local Auto-Sync; `scripts/fetch-autosync-models.py` fetches the pinned Auto-Sync models into the config models folder (installers run it automatically, and on Linux crossfade also runs it in the background when required models are missing after an update; set `P100_SKIP_AUTOSYNC_MODELS=1` to skip); `scripts/fetch-js-runtime.sh` fetches the pinned Deno runtime. Offline Python wheels can be placed in `wheels/` for `./install.sh`. For a custom Discord Rich Presence application, pass `-DCROSSFADE_DISCORD_CLIENT_ID=<application-id>` (the built-in crossfade app id is used by default; `P100_DISCORD_CLIENT_ID` still overrides at runtime).
 
 ## Data and privacy
 

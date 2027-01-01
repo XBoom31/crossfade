@@ -64,6 +64,7 @@
 #include "app_internal.h"
 #include "atomic_file.h"
 #include "auto_sync.h"
+#include "autosync_models.h"
 #include "studio_project.h"
 #include "warm_start.h"
 #include "data_transfer.h"
@@ -1857,6 +1858,10 @@ int app_run(int argc, char **argv)
     updater::init(party_wake_event,
                   []() { g_state.quit_requested.store(true); },
                   g_state.settings.check_for_updates && !safe_mode && !power::low_power());
+    // Installers provision the pinned Auto-Sync models, but in-app updates and
+    // pre-0.8.6 installs may not have them. Fetch them in the background.
+    if (!safe_mode && !power::low_power())
+        autosync_models::provision_if_needed();
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);

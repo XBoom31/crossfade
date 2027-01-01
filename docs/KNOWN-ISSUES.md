@@ -62,9 +62,7 @@ uncompressed-size sanity checks, not a total-size cap.
   in smoothly over about two seconds once that analysis finishes; long remote
   streams are measured after they land in the cache. The setting's legacy JSON
   key remains `volume_normalization`.
-- **Some Auto-Sync models still require manual placement.** Installers automatically fetch the pinned MMS/wav2vec2 CTC aligner, vocab and Beat This model (~400 MB) into the models folder (or the shared install folder for deb/rpm); set `P100_SKIP_AUTOSYNC_MODELS=1` to skip. Optional vocal-separation, karaoke and diarization models are not downloaded and must be placed in the config `models` folder; the app reports what is missing.
-  bundled/linked, but MMS/wav2vec2, vocal-separation and beat models must be
-  placed in the config `models` folder; the app reports what is missing.
+- **Some Auto-Sync models still require manual placement.** Installers, and on Linux the app after an in-app update when models are missing, automatically fetch the pinned MMS/wav2vec2 CTC aligner, vocab and Beat This model (~400 MB) into the models folder (or the shared install folder for deb/rpm); set `P100_SKIP_AUTOSYNC_MODELS=1` to skip. Optional vocal-separation, karaoke and diarization models are not downloaded and must be placed in the config `models` folder; the app reports what is missing.
 - **Some platform settings are platform-specific.** PC microphone capture for
   room correction and automatic room switching follow the Linux capture/device
   path; the Windows UI hides the device-switch checkbox and explains the

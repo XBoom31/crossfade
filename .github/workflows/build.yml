@@ -177,6 +177,7 @@ jobs:
           # installs use the copies next to the binaries as usual.
           mkdir -p "dist/${PKG}/py/cf_backend/runtime"
           cp build/crossfade-align "dist/${PKG}/py/cf_backend/runtime/"
+          cp scripts/fetch-autosync-models.py "dist/${PKG}/py/cf_backend/runtime/"
           cp -L build/libonnxruntime.so.1 "dist/${PKG}/py/cf_backend/runtime/" 2>/dev/null || \
             cp -L build/libonnxruntime.so* "dist/${PKG}/py/cf_backend/runtime/" 2>/dev/null || true
           cp -r assets/fonts "dist/${PKG}/assets-fonts"
