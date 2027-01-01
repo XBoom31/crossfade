@@ -1198,6 +1198,38 @@ static std::string build_frame_stall_context(const frame_profile::Sample &s)
     return out.str();
 }
 
+// Append a main-thread stall to an on-disk perf log so the phase breakdown and
+// live worker/backend context survive beyond the in-memory diagnostics ring.
+// This is what turns "the app froze for a couple seconds" into a concrete
+// phase + active-worker report instead of a guess. The file is capped so a
+// pathological burst cannot fill the disk.
+static void write_frame_perf_entry(const char *line, const std::string &context)
+{
+    static std::string s_path;
+    if (s_path.empty())
+        s_path = p100_config_path("frame-perf.log");
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(s_path, ec);
+    if (!ec && size > 4 * 1024 * 1024)
+        std::filesystem::remove(s_path, ec);
+    std::ofstream out(s_path, std::ios::app | std::ios::binary);
+    if (!out)
+        return;
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &now);
+#else
+    localtime_r(&now, &tm);
+#endif
+    char ts[16];
+    std::strftime(ts, sizeof(ts), "%H:%M:%S", &tm);
+    out << ts << " " << (line ? line : "") << "\n";
+    if (!context.empty())
+        out << context << "\n";
+    out.flush();
+}
+
 // Fast frame budget (ms) while animating, handling input or showing video.
 // The user's max_refresh_hz setting caps it; 0 follows the current display's
 // refresh rate. Playback and idle budgets are separate and unaffected.
@@ -2302,6 +2334,13 @@ int app_run(int argc, char **argv)
                    "\n";
         });
         DLOG("frame trace enabled threshold=%.1f ms", frame_spike_ms);
+        if (frame_log)
+        {
+            char header[160];
+            std::snprintf(header, sizeof(header),
+                          "frame-perf started (threshold=%.1f ms)", frame_spike_ms);
+            write_frame_perf_entry(header, "");
+        }
     }
     std::chrono::steady_clock::time_point frame_last_render_tp{};
     bool frame_have_last_render = false;
@@ -2493,19 +2532,31 @@ int app_run(int argc, char **argv)
                     ctx = build_frame_stall_context(sample);
                     frame_last_context_ms = now_ms;
                 }
-                if (frame_profiler.record(sample, ctx.empty() ? nullptr : ctx.c_str()) &&
-                    frame_log)
+                const bool stall =
+                    frame_profiler.record(sample, ctx.empty() ? nullptr : ctx.c_str());
+                // Only log to the ring/file when the main thread was actually
+                // busy. The `slow_interval` path also fires for idle frames
+                // that are merely presented ~1 s apart (presentation dedup), so
+                // those would otherwise drown the run with false positives.
+                if (stall && frame_log && slow_work)
                 {
-                    diagnostics::logf(
-                        "frame",
-                        "slow iter=%llu work=%.1f render=%.1f wait=%.1f interval=%.1f "
-                        "budget=%.1f pre=%.1f event=%.1f house=%.1f ui=%.1f tex=%.1f "
-                        "video=%.1f gl=%.1f swap=%.1f ms",
-                        (unsigned long long)sample.iteration, sample.work_ms,
-                        sample.render_ms, sample.wait_ms, sample.interval_ms,
-                        sample.budget_ms, sample.pre_ms, sample.event_ms,
-                        sample.housekeeping_ms, sample.ui_ms, sample.texture_ms,
-                        sample.video_ms, sample.gl_draw_ms, sample.swap_ms);
+                    char perf[288];
+                    std::snprintf(
+                        perf, sizeof(perf),
+                        "iter=%llu steady_ms=%llu event=0x%x flags=0x%02x rendered=%u "
+                        "work=%.1f wait=%.1f pre=%.1f pre_poll=%.1f event=%.1f house=%.1f "
+                        "render=%.1f ui=%.1f tex=%.1f video=%.1f gl=%.1f swap=%.1f "
+                        "poll=%.1f interval=%.1f budget=%.1f ms",
+                        (unsigned long long)sample.iteration,
+                        (unsigned long long)sample.time_ms, (unsigned)sample.event_type,
+                        (unsigned)sample.flags, (unsigned)sample.rendered,
+                        sample.work_ms, sample.wait_ms, sample.pre_ms, sample.pre_poll_ms,
+                        sample.event_ms, sample.housekeeping_ms, sample.render_ms,
+                        sample.ui_ms, sample.texture_ms, sample.video_ms, sample.gl_draw_ms,
+                        sample.swap_ms, sample.poll_ms, sample.interval_ms,
+                        sample.budget_ms);
+                    diagnostics::logf("frame", "%s", perf);
+                    write_frame_perf_entry(perf, ctx);
                 }
             };
 

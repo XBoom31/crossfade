@@ -230,10 +230,17 @@ bool studio_has_manual_lyrics(const std::string &track_id)
 {
     if (track_id.empty())
         return false;
+    // The per-id cache is shared with the off-thread backfill scan worker, so
+    // guard it; the compute path (only for tracks with a studio project) is
+    // rare and tolerates the short hold.
+    static std::mutex cache_mutex;
     static std::string cached_id;
     static bool cached_value = false;
-    if (cached_id == track_id)
-        return cached_value;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (cached_id == track_id)
+            return cached_value;
+    }
     bool result = false;
     for (const auto &item : list_projects_for_beat(track_id))
     {
@@ -249,6 +256,7 @@ bool studio_has_manual_lyrics(const std::string &track_id)
         if (result)
             break;
     }
+    std::lock_guard<std::mutex> lock(cache_mutex);
     cached_id = track_id;
     cached_value = result;
     return result;
@@ -972,9 +980,10 @@ bool start_job(const Job &job, AppState &state)
     return true;
 }
 
-bool make_job(AppState &state, const Track &track, const std::string &lyrics_text,
-              bool force, bool from_studio, Job &job, std::string &error,
-              bool defer_heavy = false)
+bool make_job_impl(const Settings &settings, const Track &track,
+                   const std::string &lyrics_text, const std::string &source_provider,
+                   bool force, bool from_studio, Job &job, std::string &error,
+                   bool defer_heavy = false)
 {
     if (!onnx_compiled())
     {
@@ -998,10 +1007,10 @@ bool make_job(AppState &state, const Track &track, const std::string &lyrics_tex
     const std::string align_model = mfs.align_model;
     const std::string vocab = mfs.vocab;
     const bool use_vocal =
-        state.settings.auto_sync_use_vocal_sep && mfs.vocal_ok && mfs.vocal_meta_ok;
+        settings.auto_sync_use_vocal_sep && mfs.vocal_ok && mfs.vocal_meta_ok;
     const std::string vocal_model = use_vocal ? mfs.vocal_model : std::string();
     const bool use_karaoke =
-        use_vocal && !defer_heavy && state.settings.auto_sync_karaoke_sep &&
+        use_vocal && !defer_heavy && settings.auto_sync_karaoke_sep &&
         mfs.karaoke_ok && mfs.karaoke_meta_ok;
     const std::string karaoke_model = use_karaoke ? mfs.karaoke_model : std::string();
     if (align_model.empty() || vocab.empty())
@@ -1011,7 +1020,7 @@ bool make_job(AppState &state, const Track &track, const std::string &lyrics_tex
         return false;
     }
     const bool multiartist = track_is_multiartist(track);
-    const int diar_mode = std::clamp(state.settings.auto_sync_diarization_mode, 0, 2);
+    const int diar_mode = std::clamp(settings.auto_sync_diarization_mode, 0, 2);
     bool enable_diar = false;
     int num_speakers = 0;
     if (align::diarization_supported() && !defer_heavy)
@@ -1045,15 +1054,15 @@ bool make_job(AppState &state, const Track &track, const std::string &lyrics_tex
     job.embed_model = embed_model;
     job.enable_diarization = enable_diar;
     job.num_speakers = num_speakers;
-    job.ep = nth_ep_string(state.settings.auto_sync_ep);
-    job.threads = state.settings.auto_sync_threads;
-    job.cache_stems = state.settings.auto_sync_cache_vocal_stems;
+    job.ep = nth_ep_string(settings.auto_sync_ep);
+    job.threads = settings.auto_sync_threads;
+    job.cache_stems = settings.auto_sync_cache_vocal_stems;
     job.force = force;
     job.from_studio = from_studio;
-    job.device_id = std::max(0, state.settings.auto_sync_device_id);
+    job.device_id = std::max(0, settings.auto_sync_device_id);
     job.lyrics_text = lyrics_text;
     job.lyrics_hash = align::hash_hex(lyrics_text);
-    job.source_provider = source_provider_for_track(state, track.id);
+    job.source_provider = source_provider;
     const std::string cache_dir = align::default_align_cache_dir();
     bool had_anchors = false;
     auto parsed_lines = align::parse_lyrics_text(lyrics_text, had_anchors);
@@ -1091,14 +1100,24 @@ bool make_job(AppState &state, const Track &track, const std::string &lyrics_tex
     return true;
 }
 
+bool make_job(AppState &state, const Track &track, const std::string &lyrics_text,
+              bool force, bool from_studio, Job &job, std::string &error,
+              bool defer_heavy = false)
+{
+    return make_job_impl(state.settings, track, lyrics_text,
+                         source_provider_for_track(state, track.id),
+                         force, from_studio, job, error, defer_heavy);
+}
+
+
 void mix_log(const std::string &msg)
 {
     std::fprintf(stderr, "[AutoMix] %s\n", msg.c_str());
     std::fflush(stderr);
 }
 
-bool make_mix_job(AppState &state, const Track &track, bool force, Job &job,
-                  std::string &error)
+bool make_mix_job_impl(const Settings &settings, const Track &track, bool force,
+                       Job &job, std::string &error)
 {
     const std::string audio = local_audio_for(track);
     if (audio.empty())
@@ -1114,7 +1133,7 @@ bool make_mix_job(AppState &state, const Track &track, bool force, Job &job,
         return false;
     }
     std::string beat_model;
-    if (state.settings.automix_analyzer == 1)
+    if (settings.automix_analyzer == 1)
         beat_model = automix::default_beat_model_path();
     const std::string beat_id = automix::beat_model_id_for(beat_model);
     const std::string fp = align::audio_fingerprint(audio);
@@ -1139,11 +1158,18 @@ bool make_mix_job(AppState &state, const Track &track, bool force, Job &job,
     job.beat_model = beat_model;
     job.force = force;
     job.auto_started = true;
-    job.ep = nth_ep_string(state.settings.auto_sync_ep);
-    job.device_id = std::max(0, state.settings.auto_sync_device_id);
-    job.threads = state.settings.auto_sync_threads;
+    job.ep = nth_ep_string(settings.auto_sync_ep);
+    job.device_id = std::max(0, settings.auto_sync_device_id);
+    job.threads = settings.auto_sync_threads;
     return true;
 }
+
+bool make_mix_job(AppState &state, const Track &track, bool force, Job &job,
+                  std::string &error)
+{
+    return make_mix_job_impl(state.settings, track, force, job, error);
+}
+
 
 } // namespace
 
@@ -1470,9 +1496,9 @@ bool enqueue_auto_job(const std::string &track_id, Job job, syncsched::Tier tier
     return true;
 }
 
-bool auto_duration_ok(const AppState &state, const Track &track)
+bool auto_duration_ok(const Settings &settings, const Track &track)
 {
-    const int cap_min = std::max(1, std::min(30, state.settings.auto_sync_max_duration_min));
+    const int cap_min = std::max(1, std::min(30, settings.auto_sync_max_duration_min));
     const int cap_sec = cap_min * 60;
     if (track.duration_sec > cap_sec)
         return false;
@@ -1597,7 +1623,7 @@ void maybe_auto_sync(AppState &state)
         return;
     if (lyrics_is_instrumental_cached(track_id))
         return;
-    if (!auto_duration_ok(state, track))
+    if (!auto_duration_ok(state.settings, track))
         return;
     if (local_audio_for(track).empty())
         return;
@@ -1697,108 +1723,41 @@ void maybe_enqueue_current_mix(AppState &state, double now)
         s_next_attempt = now + 5.0;
 }
 
-void enqueue_up_next(AppState &state, double now)
+// ----------------------------------------------------------------------
+// Off-thread scheduler scans. The backfill / up-next probes read lyric,
+// alignment and negative-cache files (and make_job writes a temp .lrc) for
+// every candidate. Doing that synchronously on the UI thread measured up to
+// ~1 s (periodic "Not Responding" freezes). The worker only *collects*
+// finished Job candidates into g_scan_pending; the main thread drains and
+// calls enqueue_auto_job (cheap + deduplicating) so g_sched stays single-
+// threaded and the heavy disk I/O never blocks a frame.
+// ----------------------------------------------------------------------
+namespace
 {
-    const bool want_align = state.settings.auto_sync_mode > 0;
-    const bool want_mix =
-        state.settings.automix_enabled || state.settings.skip_to_hook;
-    if (!want_align && !want_mix)
-        return;
-    std::vector<Track> lookahead;
-    for (const Track &t : state.play_queue)
-    {
-        if (lookahead.size() >= 2)
-            break;
-        if (t.id.empty() || t.id == state.current_track_id)
-            continue;
-        lookahead.push_back(t);
-    }
-    std::string sig = state.current_track_id;
-    for (const Track &t : lookahead)
-        sig += "|" + t.id;
-    if (sig == g_upnext_sig && now - g_last_upnext_scan < 20.0)
-        return;
-    g_upnext_sig = sig;
-    g_last_upnext_scan = now;
-    if (lookahead.empty())
-        return;
-
-    const std::string cache_dir = align::default_align_cache_dir();
-    if (want_align)
-    {
-        for (const Track &t : lookahead)
-        {
-            if (align::is_prefer_original(cache_dir, t.id))
-                continue;
-            if (studio_has_manual_lyrics(t.id))
-                continue;
-            if (!auto_duration_ok(state, t))
-                continue;
-            if (local_audio_for(t).empty())
-                continue;
-            if (lyrics_is_instrumental_cached(t.id))
-                continue;
-            Lyrics lx;
-            if (!load_lyrics_cache(t.id, lx) || !lx.ok || lx.none || lx.lines.empty())
-                continue;
-            if (text_has_word_timings(lx))
-                continue;
-            const std::string lyrics_text = lrc_text_from_lyrics(lx);
-            if (lyrics_text.empty())
-                continue;
-            Job job;
-            std::string err;
-            if (!make_job(state, t, lyrics_text, false, false, job, err,
-                          state.settings.auto_sync_defer_heavy))
-                continue;
-            job.source_provider = source_provider_from_lyrics(lx);
-            align::AlignmentResult cached;
-            std::string cache_err;
-            if (align::load_alignment_result(job.out_path, job.cache_key, cached, cache_err))
-                continue;
-            if (align::negative_cache_contains(cache_dir,
-                                               align::audio_fingerprint(job.audio_path),
-                                               job.cache_key))
-                continue;
-            enqueue_auto_job(t.id, std::move(job), syncsched::Tier::UpNext, now);
-        }
-    }
-
-    // AutoMix analysis is independent of Auto-Sync: its lookahead runs
-    // whenever AutoMix is enabled, even with background lyric sync off.
-    if (want_mix && !power::low_power() && state.current_tab != Tab::Podcasts)
-    {
-        for (const Track &t : lookahead)
-        {
-            if (t.id.empty() || t.id == state.current_track_id)
-                continue;
-            if (local_audio_for(t).empty())
-                continue;
-            Job mj;
-            std::string merr;
-            if (!make_mix_job(state, t, false, mj, merr))
-                continue;
-            if (enqueue_auto_job(t.id, std::move(mj), syncsched::Tier::UpNext, now))
-                mix_log("analysis enqueue track=" + t.id + " tier=upnext audio=" +
-                        local_audio_for(t));
-        }
-    }
-}
-
-void enqueue_backfill(AppState &state, double now)
+struct ScanCandidate
 {
-    const bool want_align = state.settings.auto_sync_mode >= 2;
-    const bool want_mix =
-        (state.settings.automix_enabled || state.settings.skip_to_hook) &&
-        !power::low_power() && state.current_tab != Tab::Podcasts;
-    if (!want_align && !want_mix)
-        return;
-    if (g_last_backfill_scan > 0.0 && now - g_last_backfill_scan < 30.0)
-        return;
-    if (g_sched.size() >= 24)
-        return;
-    g_last_backfill_scan = now;
+    std::string track_id;
+    Job job;
+    syncsched::Tier tier = syncsched::Tier::Backfill;
+};
 
+struct ScanSnapshot
+{
+    Settings settings;
+    std::vector<Track> tracks;
+    std::string current_track_id;
+    bool want_align = false;
+    bool want_mix = false;
+    bool defer_heavy = false;
+    syncsched::Tier tier = syncsched::Tier::Backfill;
+};
+
+std::mutex g_scan_mutex;
+std::vector<ScanCandidate> g_scan_pending;
+std::atomic<bool> g_scan_worker_active{false};
+
+std::vector<Track> build_backfill_pool(const AppState &state)
+{
     std::unordered_map<std::string, Track> by_id;
     auto remember = [&](const Track &t) {
         if (!t.id.empty() && by_id.find(t.id) == by_id.end())
@@ -1843,21 +1802,27 @@ void enqueue_backfill(AppState &state, double now)
         take(t);
     for (const Track &t : state.playback_history)
         take(t);
+    return ordered;
+}
 
+void scan_worker(ScanSnapshot snap)
+{
     const std::string cache_dir = align::default_align_cache_dir();
-    int added = 0;
-    if (want_align)
+    std::vector<ScanCandidate> local;
+
+    if (snap.want_align)
     {
-        for (const Track &t : ordered)
+        int added = 0;
+        for (const Track &t : snap.tracks)
         {
-            if (g_sched.size() >= 24 || added >= 20)
+            if (added >= 20)
                 break;
-            if (t.id == state.current_track_id)
+            if (t.id == snap.current_track_id)
                 continue;
             if (align::is_prefer_original(cache_dir, t.id) ||
                 studio_has_manual_lyrics(t.id) ||
                 lyrics_is_instrumental_cached(t.id) ||
-                !auto_duration_ok(state, t) ||
+                !auto_duration_ok(snap.settings, t) ||
                 local_audio_for(t).empty())
                 continue;
             Lyrics lx;
@@ -1870,9 +1835,10 @@ void enqueue_backfill(AppState &state, double now)
                 continue;
             Job job;
             std::string err;
-            if (!make_job(state, t, lyrics_text, false, false, job, err, false))
+            if (!make_job_impl(snap.settings, t, lyrics_text,
+                               source_provider_from_lyrics(lx),
+                               false, false, job, err, snap.defer_heavy))
                 continue;
-            job.source_provider = source_provider_from_lyrics(lx);
             align::AlignmentResult cached;
             std::string cache_err;
             if (align::load_alignment_result(job.out_path, job.cache_key, cached, cache_err))
@@ -1881,30 +1847,129 @@ void enqueue_backfill(AppState &state, double now)
                                                align::audio_fingerprint(job.audio_path),
                                                job.cache_key))
                 continue;
-            if (enqueue_auto_job(t.id, std::move(job), syncsched::Tier::Backfill, now))
-                ++added;
+            local.push_back(ScanCandidate{t.id, std::move(job), snap.tier});
+            ++added;
         }
     }
 
-    if (want_mix)
+    if (snap.want_mix)
     {
         int mix_added = 0;
-        for (const Track &t : ordered)
+        for (const Track &t : snap.tracks)
         {
-            if (g_sched.size() >= 24 || mix_added >= 20)
+            if (mix_added >= 20)
                 break;
-            if (t.id == state.current_track_id ||
+            if (t.id == snap.current_track_id ||
                 t.duration_sec > (int)automix::kMaxAnalysisSeconds ||
                 local_audio_for(t).empty() || t.is_video)
                 continue;
             Job mj;
             std::string merr;
-            if (!make_mix_job(state, t, false, mj, merr))
+            if (!make_mix_job_impl(snap.settings, t, false, mj, merr))
                 continue;
-            if (enqueue_auto_job(t.id, std::move(mj), syncsched::Tier::Backfill, now))
-                ++mix_added;
+            local.push_back(ScanCandidate{t.id, std::move(mj), snap.tier});
+            ++mix_added;
         }
     }
+
+    if (!local.empty())
+    {
+        std::lock_guard<std::mutex> lock(g_scan_mutex);
+        for (ScanCandidate &c : local)
+            g_scan_pending.push_back(std::move(c));
+    }
+    g_scan_worker_active.store(false, std::memory_order_release);
+}
+
+void schedule_scan(Settings settings, std::vector<Track> tracks,
+                   const std::string &current_track_id, bool want_align,
+                   bool want_mix, bool defer_heavy, syncsched::Tier tier)
+{
+    if (tracks.empty())
+        return;
+    if (g_scan_worker_active.exchange(true, std::memory_order_acquire))
+        return; // one scan at a time; the next due window will retry
+    ScanSnapshot snap;
+    snap.settings = std::move(settings);
+    snap.tracks = std::move(tracks);
+    snap.current_track_id = current_track_id;
+    snap.want_align = want_align;
+    snap.want_mix = want_mix;
+    snap.defer_heavy = defer_heavy;
+    snap.tier = tier;
+    const char *name =
+        tier == syncsched::Tier::UpNext ? "sync-scan-upnext" : "sync-scan-backfill";
+    tasks::spawn(name, [snap = std::move(snap)]() mutable {
+        scan_worker(std::move(snap));
+    });
+}
+
+void drain_scan_pending()
+{
+    std::vector<ScanCandidate> drain;
+    {
+        std::lock_guard<std::mutex> lock(g_scan_mutex);
+        drain.swap(g_scan_pending);
+    }
+    if (drain.empty())
+        return;
+    const double now = now_seconds();
+    for (ScanCandidate &c : drain)
+    {
+        if (c.tier == syncsched::Tier::Backfill && g_sched.size() >= 24)
+            continue; // queue full: drop; the next backfill pass re-derives
+        enqueue_auto_job(c.track_id, std::move(c.job), c.tier, now);
+    }
+}
+} // namespace
+
+void enqueue_up_next(AppState &state, double now)
+{
+    const bool want_align = state.settings.auto_sync_mode > 0;
+    const bool want_mix =
+        (state.settings.automix_enabled || state.settings.skip_to_hook) &&
+        !power::low_power() && state.current_tab != Tab::Podcasts;
+    if (!want_align && !want_mix)
+        return;
+    std::vector<Track> lookahead;
+    for (const Track &t : state.play_queue)
+    {
+        if (lookahead.size() >= 2)
+            break;
+        if (t.id.empty() || t.id == state.current_track_id)
+            continue;
+        lookahead.push_back(t);
+    }
+    std::string sig = state.current_track_id;
+    for (const Track &t : lookahead)
+        sig += "|" + t.id;
+    if (sig == g_upnext_sig && now - g_last_upnext_scan < 20.0)
+        return;
+    g_upnext_sig = sig;
+    g_last_upnext_scan = now;
+    if (lookahead.empty())
+        return;
+    schedule_scan(state.settings, std::move(lookahead), state.current_track_id,
+                  want_align, want_mix, state.settings.auto_sync_defer_heavy,
+                  syncsched::Tier::UpNext);
+}
+
+void enqueue_backfill(AppState &state, double now)
+{
+    const bool want_align = state.settings.auto_sync_mode >= 2;
+    const bool want_mix =
+        (state.settings.automix_enabled || state.settings.skip_to_hook) &&
+        !power::low_power() && state.current_tab != Tab::Podcasts;
+    if (!want_align && !want_mix)
+        return;
+    if (g_sched.size() >= 24)
+        return;
+    if (g_last_backfill_scan > 0.0 && now - g_last_backfill_scan < 30.0)
+        return;
+    g_last_backfill_scan = now;
+    schedule_scan(state.settings, build_backfill_pool(state),
+                  state.current_track_id, want_align, want_mix, false,
+                  syncsched::Tier::Backfill);
 }
 
 void refresh_sync_stats(AppState &state, double now)
@@ -2179,6 +2244,8 @@ void scheduler_tick(AppState &state, double now)
 }
 void poll(AppState &state)
 {
+    drain_scan_pending();
+
     bool launch_pending = false;
     bool completed = false;
     bool ok = false;
@@ -2351,13 +2418,37 @@ void poll(AppState &state)
         }
         g_busy.store(busy);
     }
-    maybe_auto_sync(state);
+    // Fine-grained main-thread timing for the scheduler tail. Only reports
+    // (to stderr) when P100_AUTOSYNC_TIMING is set; otherwise it only costs
+    // two steady-clock reads per step, no allocations or file I/O.
+#define AUTOSYNC_TIMED(nm, expr)                                                  \
+    do                                                                            \
+    {                                                                             \
+        static const bool enabled = [] {                                          \
+            const char *v = std::getenv("P100_AUTOSYNC_TIMING");                  \
+            return v && *v && std::strcmp(v, "0") != 0;                           \
+        }();                                                                      \
+        const auto autosync_t0 = std::chrono::steady_clock::now();                \
+        expr;                                                                     \
+        if (enabled)                                                              \
+        {                                                                         \
+            const double autosync_ms = std::chrono::duration<double, std::milli>( \
+                                           std::chrono::steady_clock::now() -     \
+                                           autosync_t0)                           \
+                                           .count();                              \
+            if (autosync_ms >= 40.0)                                              \
+                std::fprintf(stderr, "[autosync-timing] %s %.1f ms\n", nm,        \
+                             autosync_ms);                                        \
+        }                                                                         \
+    } while (0)
+    AUTOSYNC_TIMED("maybe_auto_sync", maybe_auto_sync(state));
     const double now = now_seconds();
-    maybe_enqueue_current_mix(state, now);
-    enqueue_up_next(state, now);
-    enqueue_backfill(state, now);
-    scheduler_tick(state, now);
-    refresh_sync_stats(state, now);
+    AUTOSYNC_TIMED("maybe_enqueue_current_mix", maybe_enqueue_current_mix(state, now));
+    AUTOSYNC_TIMED("enqueue_up_next", enqueue_up_next(state, now));
+    AUTOSYNC_TIMED("enqueue_backfill", enqueue_backfill(state, now));
+    AUTOSYNC_TIMED("scheduler_tick", scheduler_tick(state, now));
+    AUTOSYNC_TIMED("refresh_sync_stats", refresh_sync_stats(state, now));
+#undef AUTOSYNC_TIMED
 }
 
 std::string status_line(AppState &state)

@@ -23,6 +23,7 @@
 #include <cfloat>
 #include <unordered_map>
 #include <unordered_set>
+#include <mutex>
 
 // ----------------------------------------------------------------------
 // Lyrics side panel. Shown next to the track list on the list tabs when
@@ -73,8 +74,10 @@ bool g_sweep_step_moved = false;
 
 // Session-local "this track is instrumental" marks made from the Lyrics
 // empty state. Kept separate from fetched payloads so providers can still be
-// retried and an explicit user mark always wins for the session.
+// retried and an explicit user mark always wins for the session. Read by the
+// off-thread Auto-Sync scan worker, so protect it with a mutex.
 std::unordered_set<std::string> g_instrumental_ids;
+std::mutex g_instrumental_mutex;
 
 // App accent (daily colour, synced with dwm/dmenu).
 
@@ -315,7 +318,10 @@ void draw_lyrics_empty_state(AppState &state, const Track &display, bool instrum
     {
         if (centered_pill("lyrics_empty_unmark", "Not instrumental", UiIcon::Close))
         {
-            g_instrumental_ids.erase(display.id);
+            {
+                std::lock_guard<std::mutex> lock(g_instrumental_mutex);
+                g_instrumental_ids.erase(display.id);
+            }
             state.lyrics_refresh_requested = true;
             state.lyrics_force_refresh_requested = true;
             state.repaint_requested = true;
@@ -325,7 +331,10 @@ void draw_lyrics_empty_state(AppState &state, const Track &display, bool instrum
                            UiIcon::Check))
     {
         if (!display.id.empty())
+        {
+            std::lock_guard<std::mutex> lock(g_instrumental_mutex);
             g_instrumental_ids.insert(display.id);
+        }
         state.repaint_requested = true;
     }
     ImGui::PopStyleVar(); // ItemSpacing
@@ -1165,7 +1174,10 @@ LyricsAnim g_anim;
 
 bool lyrics_marked_instrumental(const std::string &id)
 {
-    return !id.empty() && g_instrumental_ids.find(id) != g_instrumental_ids.end();
+    if (id.empty())
+        return false;
+    std::lock_guard<std::mutex> lock(g_instrumental_mutex);
+    return g_instrumental_ids.find(id) != g_instrumental_ids.end();
 }
 
 bool lyrics_track_has_no_lyrics(AppState &state, const Track &display,
