@@ -1578,6 +1578,8 @@ static void draw_playlists_youtube_contents(AppState &state)
 
     std::vector<PlaylistBarAction> actions = {
         {"yt_play_all", "Play all", UiIcon::Play, true, have_tracks, nullptr},
+        {"yt_shuffle", "Shuffle", UiIcon::Shuffle, false, tracks && tracks->size() > 1,
+         "Shuffle playlist"},
         {"yt_download_all", "Download all", UiIcon::Download, false, have_tracks,
          "Download audio, lyrics and artwork"},
         {"yt_export_mp3", "Export MP3", UiIcon::Download, false, have_tracks, nullptr},
@@ -1601,11 +1603,17 @@ static void draw_playlists_youtube_contents(AppState &state)
         else if (have_tracks)
             ui_play_track(state, tracks->front(), 0);
     }
-    else if (bar.clicked == 1)
-        download_all();
+    else if (bar.clicked == 1 && entries.size() > 1)
+    {
+        set_shuffle_enabled(state, true);
+        const std::size_t pick = random_track_index(entries.size());
+        ui_play_track(state, *entries[pick].track, entries[pick].source_index);
+    }
     else if (bar.clicked == 2)
-        export_mp3();
+        download_all();
     else if (bar.clicked == 3)
+        export_mp3();
+    else if (bar.clicked == 4)
         refresh_tracks();
 
     if (!have_tracks)
@@ -1954,9 +1962,8 @@ void draw_playlists_panel(AppState &state)
             ui_play_track(state, pl.tracks.front(), 0);
         else if (bar.clicked == 1 && entries.size() > 1)
         {
-            static std::mt19937 rng(
-                (unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
-            const size_t pick = (size_t)(rng() % entries.size());
+            set_shuffle_enabled(state, true);
+            const std::size_t pick = random_track_index(entries.size());
             ui_play_track(state, *entries[pick].track, entries[pick].source_index);
         }
         else if (bar.clicked == 2)

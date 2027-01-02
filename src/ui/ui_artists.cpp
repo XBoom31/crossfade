@@ -1423,9 +1423,8 @@ void draw_artist_panel(AppState &state)
         play_artist_track(state, 0);
     if (shuffle_clicked && state.artist_songs.size() > 1)
     {
-        state.settings.shuffle_enabled = true;
-        save_settings(state.settings);
-        play_artist_track(state, 0);
+        set_shuffle_enabled(state, true);
+        play_artist_track(state, (int)random_track_index(state.artist_songs.size()));
     }
     if (save_clicked)
     {

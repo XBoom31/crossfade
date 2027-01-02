@@ -13,12 +13,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <cmath>
 #include <cstdlib>
+#include <random>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 std::vector<std::string> extract_urls(const std::string &text)
@@ -423,6 +426,160 @@ void queue_clear(AppState &state)
     state.repaint_requested = true;
     ui_notify(UiNotifyType::Info, "Queue cleared", "Up Next is empty.", 6.0f, "Undo",
               &undo_queue_clear);
+}
+
+namespace
+{
+std::mt19937 &shuffle_rng()
+{
+    static std::mt19937 rng([] {
+        std::random_device rd;
+        std::seed_seq seed{
+            (unsigned)std::chrono::steady_clock::now().time_since_epoch().count(),
+            (unsigned)rd(), (unsigned)rd(), (unsigned)rd()};
+        return std::mt19937(seed);
+    }());
+    return rng;
+}
+
+std::string shuffle_track_key(const Track &t)
+{
+    return t.id + '\x1f' + t.url;
+}
+
+// Shuffles the source-list tracks currently in Up Next among their own slots;
+// manual "Play next"/"Add to queue" pins and party requests stay put.
+void shuffle_queue_source_slots(AppState &state)
+{
+    std::vector<int> slots;
+    std::vector<Track> tracks;
+    slots.reserve(state.play_queue.size());
+    tracks.reserve(state.play_queue.size());
+    for (int i = 0; i < (int)state.play_queue.size(); ++i)
+    {
+        if (!state.play_queue[(std::size_t)i].from_queue_source)
+            continue;
+        slots.push_back(i);
+        tracks.push_back(state.play_queue[(std::size_t)i]);
+    }
+    if (tracks.size() < 2)
+        return;
+    shuffle_tracks(tracks);
+    for (std::size_t i = 0; i < slots.size(); ++i)
+        state.play_queue[(std::size_t)slots[i]] = std::move(tracks[i]);
+}
+
+// Puts the remaining source tracks back into their original list order.
+void restore_queue_source_order(AppState &state)
+{
+    if (state.play_queue.size() < 2 || state.queue_cycle.empty())
+        return;
+
+    // Duplicate songs consume successive occurrences so each queue copy maps
+    // to a distinct position in the source snapshot.
+    std::unordered_map<std::string, std::vector<int>> positions;
+    positions.reserve(state.queue_cycle.size());
+    for (int i = 0; i < (int)state.queue_cycle.size(); ++i)
+        positions[shuffle_track_key(state.queue_cycle[(std::size_t)i])].push_back(i);
+
+    std::unordered_map<std::string, int> used;
+    std::vector<int> slots;
+    std::vector<std::pair<int, Track>> ordered;
+    slots.reserve(state.play_queue.size());
+    ordered.reserve(state.play_queue.size());
+    for (int i = 0; i < (int)state.play_queue.size(); ++i)
+    {
+        const Track &t = state.play_queue[(std::size_t)i];
+        if (!t.from_queue_source)
+            continue;
+        const std::string key = shuffle_track_key(t);
+        auto it = positions.find(key);
+        if (it == positions.end() || it->second.empty())
+            continue;
+        int &u = used[key];
+        const int pos = it->second[(std::size_t)std::min(u, (int)it->second.size() - 1)];
+        ++u;
+        slots.push_back(i);
+        ordered.emplace_back(pos, t);
+    }
+    if (ordered.size() < 2)
+        return;
+    std::stable_sort(ordered.begin(), ordered.end(),
+                     [](const std::pair<int, Track> &a, const std::pair<int, Track> &b) {
+                         return a.first < b.first;
+                     });
+
+    // Continue in source order from the playing track: rows after it come
+    // first, then the still-unplayed earlier rows. Unshuffling an album moves
+    // forward from the current song instead of jumping back to track 1.
+    int current_pos = -1;
+    if (!state.current_track_id.empty())
+    {
+        const int hint = state.current_track_index;
+        if (hint >= 0 && hint < (int)state.queue_cycle.size() &&
+            state.queue_cycle[(std::size_t)hint].id == state.current_track_id)
+            current_pos = hint;
+        else
+        {
+            for (int i = 0; i < (int)state.queue_cycle.size(); ++i)
+            {
+                if (state.queue_cycle[(std::size_t)i].id == state.current_track_id)
+                {
+                    current_pos = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (current_pos >= 0 && ordered.size() > 1)
+    {
+        auto first_after = std::find_if(
+            ordered.begin(), ordered.end(),
+            [current_pos](const std::pair<int, Track> &e) { return e.first > current_pos; });
+        if (first_after != ordered.begin() && first_after != ordered.end())
+            std::rotate(ordered.begin(), first_after, ordered.end());
+    }
+
+    for (std::size_t i = 0; i < slots.size(); ++i)
+        state.play_queue[(std::size_t)slots[i]] = std::move(ordered[i].second);
+}
+} // namespace
+
+void shuffle_tracks(std::vector<Track> &tracks)
+{
+    if (tracks.size() > 1)
+        std::shuffle(tracks.begin(), tracks.end(), shuffle_rng());
+}
+
+std::size_t random_track_index(std::size_t count)
+{
+    if (count <= 1)
+        return 0;
+    std::uniform_int_distribution<std::size_t> dist(0, count - 1);
+    return dist(shuffle_rng());
+}
+
+void shuffle_up_next(AppState &state)
+{
+    shuffle_queue_source_slots(state);
+    state.queue_dirty = true;
+    state.automix_reset_requested = true;
+    state.repaint_requested = true;
+}
+
+void set_shuffle_enabled(AppState &state, bool enabled)
+{
+    if (state.settings.shuffle_enabled == enabled)
+        return;
+    state.settings.shuffle_enabled = enabled;
+    save_settings(state.settings);
+    if (enabled)
+        shuffle_queue_source_slots(state);
+    else
+        restore_queue_source_order(state);
+    state.queue_dirty = true;
+    state.automix_reset_requested = true;
+    state.repaint_requested = true;
 }
 
 // ----------------------------------------------------------------------

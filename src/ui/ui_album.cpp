@@ -618,6 +618,14 @@ void draw_album_panel(AppState &state)
                        ImVec2(0.0f, bh), true, 1.0f, !state.album_tracks.empty()))
         play_album_track(state, 0);
     bx = ImGui::GetItemRectMax().x + m.space_2;
+    if (ui_pill_button("album_shuffle", "Shuffle", UiIcon::Shuffle,
+                       ImVec2(bx, row_pos.y), ImVec2(0.0f, bh), false, 1.0f,
+                       state.album_tracks.size() > 1))
+    {
+        set_shuffle_enabled(state, true);
+        play_album_track(state, (int)random_track_index(state.album_tracks.size()));
+    }
+    bx = ImGui::GetItemRectMax().x + m.space_2;
 
     if (!state.album_browse_id.empty())
     {

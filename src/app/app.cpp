@@ -3415,7 +3415,14 @@ int app_run(int argc, char **argv)
             consume_radio_queue_request();
 
             if (g_state.automix_reset_requested.exchange(false))
+            {
                 automix_reset_for_interruption();
+                // Queue edits (shuffle, reorder) change what plays next:
+                // warm the new next track instead of the old one.
+                prefetch_next_track();
+                if (!g_state.current_track_id.empty())
+                    predownload_next_track();
+            }
 
             // crossfade: when the current track is about to end, append
             // the next (cached) one to mpv's playlist so audio-crossfade

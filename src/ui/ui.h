@@ -164,6 +164,19 @@ void ui_youtube_playlist_context_menu(AppState &state, const std::string &id,
 void queue_move(AppState &state, int from, int to);
 void queue_clear(AppState &state);
 
+// Shuffle helpers. One seeded engine backs every shuffle surface so the picks
+// are actually random and behave the same from the transport toggle, list
+// buttons and queue panel.
+void shuffle_tracks(std::vector<Track> &tracks);
+size_t random_track_index(size_t count);
+// Randomize the source tracks in Up Next in place (manual/party entries keep
+// their slots) and flag the queue as changed.
+void shuffle_up_next(AppState &state);
+// Turn shuffle mode on/off and make the change effective immediately:
+// enabling shuffles what is still upcoming, disabling puts the remaining
+// source tracks back into their list order.
+void set_shuffle_enabled(AppState &state, bool enabled);
+
 // Recent searches (~/.config/p100/search_recent.txt), newest first.
 std::string search_recent_file_path();
 void save_search_recent(const std::vector<std::string> &queries);

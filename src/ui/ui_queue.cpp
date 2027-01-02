@@ -447,12 +447,10 @@ void draw_queue_panel(AppState &state, MpvPlayer &player, bool compact)
 
         if (shuffle_clicked && state.play_queue.size() > 1)
         {
-            static std::mt19937 rng(
-                (unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
-            std::shuffle(state.play_queue.begin(), state.play_queue.end(), rng);
-            state.queue_dirty = true;
-            state.automix_reset_requested = true;
-            state.repaint_requested = true;
+            if (!state.settings.shuffle_enabled)
+                set_shuffle_enabled(state, true);
+            else
+                shuffle_up_next(state);
             ui_notify(UiNotifyType::Success, "Queue shuffled", "Up Next has a new order.",
                       3.0f);
         }

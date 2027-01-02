@@ -718,9 +718,9 @@ static bool draw_list_hero(AppState &state, const std::vector<Track> &tracks,
         ui_play_track(state, tracks[0], 0);
     else if (clicked == shuffle_index && !tracks.empty())
     {
-        const int pick = (int)((double)rand() / ((double)RAND_MAX + 1.0) *
-                               (double)tracks.size());
-        ui_play_track(state, tracks[std::min(pick, (int)tracks.size() - 1)], -1);
+        set_shuffle_enabled(state, true);
+        const std::size_t pick = random_track_index(tracks.size());
+        ui_play_track(state, tracks[pick], (int)pick);
     }
     else if (clicked == export_index && !tracks.empty())
     {
@@ -1285,11 +1285,9 @@ static void draw_downloads_page(AppState &state)
             ui_play_track(state, work.front(), 0);
         if (shuffle_clicked && work.size() > 1)
         {
-            static std::mt19937 rng((unsigned)std::chrono::steady_clock::now()
-                                        .time_since_epoch()
-                                        .count());
-            const int pick = (int)(rng() % work.size());
-            ui_play_track(state, work[(size_t)pick], pick);
+            set_shuffle_enabled(state, true);
+            const std::size_t pick = random_track_index(work.size());
+            ui_play_track(state, work[pick], (int)pick);
         }
         if (folder_clicked)
         {

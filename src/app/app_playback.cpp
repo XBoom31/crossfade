@@ -30,7 +30,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
-#include <random>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -262,19 +261,31 @@ void rebuild_queue_from_source()
     for (Track &t : g_state.queue_cycle)
         t.from_queue_source = true;
 
-    g_state.play_queue.reserve(playlist->size() - (size_t)start);
-    for (int i = start + 1; i < (int)playlist->size(); ++i)
+    if (g_state.settings.shuffle_enabled && playlist->size() > 1)
     {
-        Track t = (*playlist)[i];
-        t.from_queue_source = true;
-        g_state.play_queue.push_back(std::move(t));
+        // Shuffle mode covers the whole list except the track that is playing
+        // now, not just the rows after it: earlier rows are still unplayed and
+        // belong in the mix too.
+        g_state.play_queue.reserve(playlist->size() - 1);
+        for (int i = 0; i < (int)playlist->size(); ++i)
+        {
+            if (i == start)
+                continue;
+            Track t = (*playlist)[i];
+            t.from_queue_source = true;
+            g_state.play_queue.push_back(std::move(t));
+        }
+        shuffle_tracks(g_state.play_queue);
     }
-
-    if (g_state.settings.shuffle_enabled && g_state.play_queue.size() > 1)
+    else
     {
-        static std::mt19937 rng(
-            (unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
-        std::shuffle(g_state.play_queue.begin(), g_state.play_queue.end(), rng);
+        g_state.play_queue.reserve(playlist->size() - (size_t)start);
+        for (int i = start + 1; i < (int)playlist->size(); ++i)
+        {
+            Track t = (*playlist)[i];
+            t.from_queue_source = true;
+            g_state.play_queue.push_back(std::move(t));
+        }
     }
 
     // Put the guest requests back in front of the host list, preserving the
@@ -1841,8 +1852,7 @@ void play_next_track()
 
 bool maybe_start_endless_refill()
 {
-    if (!g_state.settings.endless_radio || g_state.settings.repeat_mode != 0 ||
-        g_state.settings.shuffle_enabled)
+    if (!g_state.settings.endless_radio || g_state.settings.repeat_mode != 0)
         return false;
     if (g_state.current_track_id.empty())
         return false;
@@ -1910,12 +1920,8 @@ void consume_search_radio()
         return;
 
     g_state.queue_cycle = queue;
-    if (g_state.settings.shuffle_enabled && queue.size() > 1)
-    {
-        static std::mt19937 rng(
-            (unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
-        std::shuffle(queue.begin(), queue.end(), rng);
-    }
+    if (g_state.settings.shuffle_enabled)
+        shuffle_tracks(queue);
     g_state.play_queue = std::move(queue);
     g_state.queue_dirty = true;
     g_state.repaint_requested = true;
@@ -1961,12 +1967,8 @@ void consume_radio_queue_request()
         return;
 
     std::vector<Track> queue = cycle;
-    if (g_state.settings.shuffle_enabled && queue.size() > 1)
-    {
-        static std::mt19937 rng(
-            (unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
-        std::shuffle(queue.begin(), queue.end(), rng);
-    }
+    if (g_state.settings.shuffle_enabled)
+        shuffle_tracks(queue);
     for (Track &t : guest_items)
         party_queue::insert_fair(queue, std::move(t));
 
@@ -2031,14 +2033,22 @@ void consume_endless_results()
             if (!t.id.empty())
                 seen.insert(t.id);
 
+        std::vector<Track> fresh;
+        fresh.reserve(std::min<std::size_t>(results->size(), 100));
         for (const auto &t : *results)
         {
             if (t.id.empty() || seen.count(t.id))
                 continue;
-            if (g_state.play_queue.size() >= 100)
+            if (g_state.play_queue.size() + fresh.size() >= 100)
                 break;
             seen.insert(t.id);
-            g_state.play_queue.push_back(t);
+            fresh.push_back(t);
+        }
+        if (g_state.settings.shuffle_enabled)
+            shuffle_tracks(fresh);
+        for (Track &t : fresh)
+        {
+            g_state.play_queue.push_back(std::move(t));
             appended = true;
         }
         g_state.endless_loading = false;
@@ -2086,12 +2096,8 @@ void refill_queue_from_cycle()
     if (g_state.queue_cycle.empty())
         return;
     g_state.play_queue = g_state.queue_cycle;
-    if (g_state.settings.shuffle_enabled && g_state.play_queue.size() > 1)
-    {
-        static std::mt19937 rng(
-            (unsigned)std::chrono::steady_clock::now().time_since_epoch().count());
-        std::shuffle(g_state.play_queue.begin(), g_state.play_queue.end(), rng);
-    }
+    if (g_state.settings.shuffle_enabled)
+        shuffle_tracks(g_state.play_queue);
     g_state.queue_dirty = true;
 }
 

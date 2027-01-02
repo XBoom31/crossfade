@@ -857,8 +857,7 @@ void draw_bottom_bar(AppState &state, MpvPlayer &player)
     if (ui_icon_button("##shuffle", UiIcon::Shuffle, side_size, state.settings.shuffle_enabled, 0,
                        state.settings.shuffle_enabled ? "Shuffle: on" : "Shuffle: off"))
     {
-        state.settings.shuffle_enabled = !state.settings.shuffle_enabled;
-        save_settings(state.settings);
+        set_shuffle_enabled(state, !state.settings.shuffle_enabled);
     }
 
     const float prev_x = controls_x + side_size + gap;

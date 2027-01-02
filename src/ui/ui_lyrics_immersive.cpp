@@ -2998,8 +2998,7 @@ void draw_immersive_playback_dock(AppState &state, MpvPlayer &player, float ca,
                      ui_with_alpha(scol, ca), state.settings.shuffle_enabled ? 1.8f : 1.4f);
         if (ImGui::IsItemClicked() || s_kb.activated)
         {
-            state.settings.shuffle_enabled = !state.settings.shuffle_enabled;
-            save_settings(state.settings);
+            set_shuffle_enabled(state, !state.settings.shuffle_enabled);
         }
     }
     draw_transport_button(state, "##imm_prev", UiIcon::Prev,
