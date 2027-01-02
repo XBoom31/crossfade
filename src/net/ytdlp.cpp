@@ -2311,8 +2311,16 @@ bool parse_lyrics_json(const std::string &json, Lyrics &out)
             break;
         std::string obj = json.substr(pos, end - pos + 1);
         RichLyricLine rich;
-        rich.start_ms = json_get_int(obj, "t") * 1000;
-        rich.end_ms = json_get_int(obj, "end") * 1000;
+        // Millisecond line times travel as optional t_ms/end_ms alongside the
+        // legacy whole-second t/end (which are still emitted for old readers
+        // and older caches). Prefer the millisecond fields when present so fast
+        // repeated verses do not collapse onto one whole-second timestamp.
+        const int start_ms_exact = jsonutil::get_int(obj, "t_ms", -1);
+        rich.start_ms = start_ms_exact >= 0 ? start_ms_exact
+                                            : json_get_int(obj, "t") * 1000;
+        const int end_ms_exact = jsonutil::get_int(obj, "end_ms", -1);
+        rich.end_ms = end_ms_exact >= 0 ? end_ms_exact
+                                        : json_get_int(obj, "end") * 1000;
         rich.text = json_get_string(obj, "text");
         normalize_lyric_text(rich.text);
         rich.translation = json_get_string(obj, "translation");
@@ -2395,6 +2403,7 @@ std::string lyrics_provider_label(const Lyrics &lx)
     return lyrics_clock::resolve_provider_label(lx.auto_synced, false,
                                                 lx.source, lx.source_provider);
 }
+
 
 // ------------------ High‑level commands ------------------
 // Write one command line while the caller already holds ch.mutex.

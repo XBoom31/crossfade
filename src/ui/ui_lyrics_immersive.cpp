@@ -1851,13 +1851,7 @@ int next_real_index(const Lyrics &lx, int from)
 
 double lyric_start_time(const Lyrics &lx, int i)
 {
-    if (i < 0 || i >= (int)lx.lines.size())
-        return -1.0;
-    if (i < (int)lx.rich.size() && lx.rich[(std::size_t)i].start_ms > 0)
-        return lx.rich[(std::size_t)i].start_ms / 1000.0;
-    if (i < (int)lx.times.size() && lx.times[(std::size_t)i] >= 0)
-        return lx.times[(std::size_t)i];
-    return -1.0;
+    return lyrics_clock::line_start_sec(lx, i);
 }
 
 // Binary-search the sanitized monotonic line starts: last line with start <= t.
@@ -1890,171 +1884,22 @@ int lyric_line_at_time(const Lyrics &lx, double t)
     return lyrics_clock::active_line_binary_search(starts, t_ms);
 }
 
-double lyric_end_time(const Lyrics &lx, int i)
-{
-    if (i < 0 || i >= (int)lx.lines.size())
-        return -1.0;
-    if (i < (int)lx.rich.size() &&
-        lx.rich[(std::size_t)i].end_ms > lx.rich[(std::size_t)i].start_ms)
-        return lx.rich[(std::size_t)i].end_ms / 1000.0;
-    return -1.0;
-}
-
-bool has_word_timings(const Lyrics &lx, int i)
-{
-    return i >= 0 && i < (int)lx.rich.size() &&
-           !lx.rich[(std::size_t)i].words.empty();
-}
-
-// Most cached lyrics only carry line timestamps. In that case the original
-// start is often placed a little before the vocal, so synthesising word times
-// from it makes letters brighten early. Hold those lines back by a fraction of
-// their own gap; lines with real word timings keep the provider's timing.
-double lyric_vocal_guard(const Lyrics &lx, int i)
-{
-    if (has_word_timings(lx, i))
-        return 0.0;
-    const double start = lyric_start_time(lx, i);
-    if (start < 0.0)
-        return 0.0;
-    double end = lyric_end_time(lx, i);
-    if (end <= start && i + 1 < (int)lx.lines.size())
-        end = lyric_start_time(lx, i + 1);
-    if (end <= start)
-        end = start + 2.5;
-    return clampf((float)((end - start) * 0.12), 0.10f, 0.40f);
-}
-
+// Timing and simultaneous-verse grouping come from the shared lyrics_clock
+// helpers so the docked panel and this view stay in lockstep. These wrappers
+// keep the local call sites readable.
 double effective_start_time(const Lyrics &lx, int i)
 {
-    const double start = lyric_start_time(lx, i);
-    return start < 0.0 ? start : start + lyric_vocal_guard(lx, i);
+    return lyrics_clock::effective_line_start_sec(lx, i);
 }
-
-// Two singers are not reliably encoded with the same timestamp. Providers may
-// give them overlapping intervals (A 10-14, B 12-16) or identical ones. Group
-// by real interval overlap instead of start-time proximity, otherwise the
-// second singer is treated as the next distinct line and the first stops
-// sweeping too early.
-const double kOverlapMinSec = 0.18;
-const double kOverlapMinRatio = 0.12;
-const double kStartEpsilon = 0.05;
 
 double inferred_line_end(const Lyrics &lx, int i)
 {
-    const double start = lyric_start_time(lx, i);
-    if (start < 0.0)
-        return -1.0;
-
-    double end = lyric_end_time(lx, i);
-    if (end <= start && i < (int)lx.rich.size() &&
-        !lx.rich[(std::size_t)i].words.empty())
-    {
-        const auto &words = lx.rich[(std::size_t)i].words;
-        end = words.back().end_ms / 1000.0;
-    }
-    if (end <= start)
-    {
-        // Duplicate rows share a start; skip them and use the next genuinely
-        // new line as this row's end.
-        for (int j = i + 1; j < (int)lx.lines.size(); ++j)
-        {
-            const double sj = lyric_start_time(lx, j);
-            if (sj > start + kStartEpsilon)
-            {
-                end = sj;
-                break;
-            }
-        }
-    }
-    if (end <= start)
-        end = start + 2.5;
-    return end;
-}
-
-// Connected components of overlapping lyric intervals. Rows in one component
-// are sung together and stay lit until the next component starts.
-std::vector<std::vector<int>> lyric_overlap_components(const Lyrics &lx)
-{
-    std::vector<std::vector<int>> components;
-    std::vector<int> current;
-    double component_start = 0.0;
-    double component_end = 0.0;
-
-    for (int i = 0; i < (int)lx.lines.size(); ++i)
-    {
-        const double start = lyric_start_time(lx, i);
-        const double end = inferred_line_end(lx, i);
-        if (start < 0.0 || end <= start)
-            continue;
-
-        if (current.empty())
-        {
-            current.push_back(i);
-            component_start = start;
-            component_end = end;
-            continue;
-        }
-
-        const double overlap = std::min(component_end, end) - start;
-        const double shorter = std::min(component_end - component_start,
-                                        end - start);
-        const bool same_voice = overlap >= kOverlapMinSec &&
-                                overlap >= kOverlapMinRatio * shorter;
-        if (same_voice)
-        {
-            current.push_back(i);
-            component_end = std::max(component_end, end);
-        }
-        else
-        {
-            components.push_back(current);
-            current.clear();
-            current.push_back(i);
-            component_start = start;
-            component_end = end;
-        }
-    }
-    if (!current.empty())
-        components.push_back(current);
-    return components;
-}
-
-std::vector<int> lyric_component_for_index(const Lyrics &lx, int index)
-{
-    for (const auto &component : lyric_overlap_components(lx))
-        for (int i : component)
-            if (i == index)
-                return component;
-    return std::vector<int>{index};
+    return lyrics_clock::inferred_line_end_sec(lx, i);
 }
 
 double effective_end_time(const Lyrics &lx, int i)
 {
-    const double start = lyric_start_time(lx, i);
-    if (start < 0.0)
-        return -1.0;
-
-    // Keep the sweep alive through every row in the same singer group. The
-    // next distinct component, not the next timestamp, ends this line.
-    const std::vector<int> group = lyric_component_for_index(lx, i);
-    double next = -1.0;
-    for (int j = i + 1; j < (int)lx.lines.size(); ++j)
-    {
-        if (std::find(group.begin(), group.end(), j) != group.end())
-            continue;
-        const double sj = lyric_start_time(lx, j);
-        if (sj > start)
-        {
-            next = sj;
-            break;
-        }
-    }
-
-    double end = inferred_line_end(lx, i);
-    if (next > 0.0 && (end <= start || next > end))
-        end = next;
-    return end + lyric_vocal_guard(lx, i);
+    return lyrics_clock::effective_line_end_sec(lx, i);
 }
 
 float line_karaoke_fraction(const Lyrics &lx, int i, double t)
@@ -2078,7 +1923,20 @@ std::vector<int> immersive_active_group(const Lyrics &lx,
         return group;
     // The latched line is monotonic within a seek epoch, so the active group
     // can never slide back to an earlier verse on jitter/stale polls.
-    return lyric_component_for_index(lx, progress.line);
+    // `line_group_for_index` also folds rows that share a start timestamp into
+    // the same group, so a repeated ("alike") verse lights as one block instead
+    // of the highlight skipping over the earlier rows. Rows past the latched
+    // lead have not started yet (an overlapping duet partner stays future
+    // until the latch reaches it).
+    int first = progress.line;
+    int last = progress.line;
+    if (!lyrics_clock::line_group_for_index(lx, progress.line, first, last))
+        return group;
+    last = std::min(last, progress.line);
+    group.reserve((std::size_t)std::max(0, last - first + 1));
+    for (int i = first; i <= last; ++i)
+        group.push_back(i);
+    return group;
 }
 
 // Horizontal loading bar for the opening intro and long instrumental runs.
@@ -4874,10 +4732,13 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     const bool gap_i =
                         dots_state.gap_qualifies && dots_state.prev_finished &&
                         dots_state.gap_after == i;
+                    // Rows of the current simultaneous group (repeated rows at
+                    // one start, duet overlaps) stay active even when the
+                    // latched lead index points at the last row of the group.
                     const bool past_i =
                         gap_i ||
                         (!preview && lead_progress.line >= 0 &&
-                         i < lead_progress.line);
+                         i < lead_progress.line && !is_active_line(i));
                     const bool active_i =
                         !preview && is_active_line(i) && !past_i && !gap_i;
                     g_imm.line_handoff[(std::size_t)i].update(
@@ -4919,7 +4780,7 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                     const bool line_is_past =
                         gap_finished ||
                         (!preview && lead_progress.line >= 0 &&
-                         i < lead_progress.line);
+                         i < lead_progress.line && !is_active_line(i));
                     const bool line_was_active =
                         !preview && is_active_line(i) && !gap_finished &&
                         !line_is_past;
@@ -5246,7 +5107,8 @@ void draw_lyrics_immersive(AppState &state, MpvPlayer &player)
                                                 : 0.0f);
                     float unsung_tint = 0.0f;
                     const bool progress_past =
-                        lead_progress.line >= 0 && i < lead_progress.line;
+                        lead_progress.line >= 0 && i < lead_progress.line &&
+                        !is_active_line(i);
                     const bool progress_active = lead_progress.line == i;
                     if (!preview && !lyric_intro && !line_is_past)
                     {

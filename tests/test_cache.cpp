@@ -139,6 +139,36 @@ int main()
     check(fs::exists(cache / "meta.webm.meta.json"), "clear keeps current sidecar");
     check(!fs::exists(cache / "high.m4a"), "clear removes the rest");
 
+    // Lyrics caches: millisecond line timing survives a save/load round-trip
+    // (so fast repeated rows are not collapsed to whole seconds on reload).
+    {
+        Lyrics timed;
+        timed.ok = true;
+        timed.synced = true;
+        timed.translation_state = "not_needed";
+        RichLyricLine a;
+        a.start_ms = 114250;
+        a.end_ms = 115400;
+        a.text = "Repeated";
+        timed.rich.push_back(a);
+        RichLyricLine b;
+        b.start_ms = 115750;
+        b.end_ms = 116900;
+        b.text = "Repeated";
+        timed.rich.push_back(b);
+        timed.lines = {"Repeated", "Repeated"};
+        timed.times = {114, 115};
+        save_lyrics_cache("timed", timed);
+        Lyrics loaded;
+        check(load_lyrics_cache("timed", loaded), "saved timed lyrics cache loads");
+        check(loaded.rich.size() == 2 &&
+                  loaded.rich[0].start_ms == 114250 &&
+                  loaded.rich[0].end_ms == 115400 &&
+                  loaded.rich[1].start_ms == 115750 &&
+                  loaded.rich[1].end_ms == 116900,
+              "millisecond line timing round-trips through the lyrics cache");
+    }
+
     // Lyrics caches: a failed translation pass must be refetched, but English
     // lyrics with no translations are complete and stay cached.
     const fs::path lyrics = root / "lyrics";

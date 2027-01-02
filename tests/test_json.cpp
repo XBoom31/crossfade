@@ -1,4 +1,5 @@
 #include "ytdlp.h"
+#include "backend/native/browse.h"
 #include "backend/native/innertube.h"
 #include "test_util.h"
 using testutil::check;
@@ -156,6 +157,51 @@ int main()
               "full-width lyrics parse");
         check(lx.lines.size() == 1 && lx.lines[0] == "A: B",
               "full-width punctuation normalized");
+    }
+
+    {
+        // Millisecond line fields (t_ms/end_ms) win over the legacy whole
+        // second fields so sub-second repeated rows stay distinct.
+        Lyrics lx;
+        const std::string json =
+            "{\"version\":7,\"synced\":true,\"lines\":["
+            "{\"t\":114,\"t_ms\":114250,\"end\":115,\"end_ms\":115400,"
+            "\"text\":\"Repeated\"},"
+            "{\"t\":116,\"text\":\"Legacy only\"}]}";
+        check(parse_lyrics_json(json, lx), "t_ms lyrics parse");
+        check(lx.rich.size() == 2 && lx.rich[0].start_ms == 114250 &&
+                  lx.rich[0].end_ms == 115400,
+              "t_ms/end_ms preferred over whole-second t/end");
+        check(lx.rich.size() == 2 && lx.rich[1].start_ms == 116000,
+              "legacy t still falls back to whole seconds");
+        check(lx.times.size() == 2 && lx.times[0] == 114 &&
+                  lx.times[1] == 116,
+              "legacy times array stays whole seconds");
+    }
+
+    {
+        // Native LRC parsing keeps centiseconds and emits t_ms alongside t.
+        check(native::lrc_time_ms("01:02.34") == 62340, "lrc mm:ss.xx to ms");
+        check(native::lrc_time_ms("00:00.5") == 500, "lrc .5 is 500 ms");
+        check(native::lrc_time_ms("00:00.05") == 50, "lrc .05 is 50 ms");
+        check(native::lrc_time_ms("00:00.125") == 125, "lrc 3-digit fraction");
+        check(native::lrc_time_ms("03:04") == 184000, "lrc mm:ss without fraction");
+        check(native::lrc_time_ms("1:02:03.25") == 3723250,
+              "lrc hh:mm:ss.xx to ms");
+        check(native::lrc_time_ms("not a clock") == 0, "lrc junk is zero");
+
+        const std::string lrc =
+            "[00:01.25] First\n[00:01.90] First\n[00:02.50] Second\n";
+        const std::string payload = native::lrc_payload(lrc, "LRCLIB");
+        check(payload.find("\"t_ms\":1250") != std::string::npos &&
+                  payload.find("\"t_ms\":1900") != std::string::npos &&
+                  payload.find("\"t\":1") != std::string::npos,
+              "native lrc payload emits t_ms beside legacy t");
+        Lyrics lx;
+        check(parse_lyrics_json(payload, lx), "native lrc payload parses");
+        check(lx.rich.size() == 3 && lx.rich[0].start_ms == 1250 &&
+                  lx.rich[1].start_ms == 1900 && lx.rich[2].start_ms == 2500,
+              "native lrc centiseconds survive into Lyrics");
     }
 
     {

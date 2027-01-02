@@ -332,6 +332,19 @@ def main():
     finally:
         core.urllib.request.urlopen = saved_open
 
+    # LRC timing keeps centiseconds so fast/repeated lines in the same second
+    # do not collapse onto one whole-second timestamp.
+    lrc_lines = core._parse_lrc("[00:01.25] First\n[00:01.90] First\n[00:02.50] Second")
+    check([l['t_ms'] for l in lrc_lines] == [1250, 1900, 2500],
+          "lrc parse keeps millisecond line starts")
+    check([l['t'] for l in lrc_lines] == [1, 1, 2],
+          "lrc parse keeps legacy whole-second starts")
+    early = core._synced_from_lrc("LRCLIB", "[00:00.50] early line")
+    check(early is not None and early['lines'][0]['t_ms'] == 500,
+          "sub-second first line still counts as synced")
+    check(core._parse_lrc("[00:01.5] half")[0]['t_ms'] == 1500,
+          "single decimal digit is tenths of a second")
+
     # Both entry points must stay thin and call the shared loop.
     for name in ("p100-backend.py", "p100-backend-oauth.py"):
         path = os.path.join(ROOT, name)

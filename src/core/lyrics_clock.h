@@ -94,6 +94,46 @@ UpdateResult advance_frame(State &state, FrameGate &gate, std::uint64_t frame_id
 // Returns -1 when no item has started yet.
 int active_line_binary_search(const std::vector<int> &line_start_ms, int t_ms);
 
+// ---- Shared line timing / simultaneous-verse grouping ----
+// Both lyric renderers resolve their line timing through these helpers so the
+// docked panel and the immersive stage can never disagree about which rows
+// belong to one moment.
+// Start time of line `i` in seconds (`rich.start_ms` wins once populated, the
+// legacy whole-second `times` array is the fallback). -1 when out of range.
+double line_start_sec(const Lyrics &lx, int i);
+// Real end timestamp of line `i` in seconds, or -1 when the line carries none.
+double line_end_sec(const Lyrics &lx, int i);
+// Small hold-back for line-only lines so their sweep does not start before the
+// vocal (0 when real word timings exist).
+double line_vocal_guard_sec(const Lyrics &lx, int i);
+double effective_line_start_sec(const Lyrics &lx, int i);
+// End of the sung span for line `i`: its own end, else the next line start,
+// else a short fallback so the value is always > the start.
+double inferred_line_end_sec(const Lyrics &lx, int i);
+// End used for the line's karaoke sweep / handoff, extending to the next
+// distinct line after the line's simultaneous group.
+double effective_line_end_sec(const Lyrics &lx, int i);
+
+// A contiguous run of line indices staged together.
+struct LineGroupRange
+{
+    int first = 0;
+    int last = 0;
+};
+
+// Contiguous groups of lines sung at the same moment: rows whose time
+// intervals overlap (duet / backing-vocal echoes) or that share a start
+// timestamp (providers routinely repeat a chorus row at one cue). Ranges are
+// sorted and cover every line index exactly once, so a repeated verse is
+// highlighted as a block instead of the highlight skipping over the earlier
+// rows. Deterministic and pure.
+std::vector<LineGroupRange> line_groups(const Lyrics &lx);
+// Group containing `line`. Fills [first, last] with a single-line range when
+// the index is out of range and returns false.
+bool line_group_for_index(const Lyrics &lx, int line, int &first, int &last);
+// Expanded index list for the group containing `line` (empty if out of range).
+std::vector<int> line_group_indices(const Lyrics &lx, int line);
+
 // One-way progress ratchet at every level (line, word, syllable, fill).
 struct LyricProgress
 {

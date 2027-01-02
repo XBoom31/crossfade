@@ -15,6 +15,7 @@
 #include <cctype>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -2394,8 +2395,66 @@ static void split_parenthesized_bg(RawLyricLine &line)
 static std::string serialize_raw_lyrics(const std::vector<RawLyricLine> &lines,
                                         const std::string &source, bool synced);
 
+// "ss", "mm:ss.xx" or "hh:mm:ss.xx" (fraction optional, 1-3 digits) -> ms.
+// Pure, shared by the LRC parsers (public wrapper below).
+int lrc_clock_ms(const std::string &clock)
+{
+    double parts[3] = {0.0, 0.0, 0.0};
+    int count = 0;
+    std::size_t pos = 0;
+    while (pos <= clock.size() && count < 3)
+    {
+        const std::size_t next = clock.find(':', pos);
+        const std::string item =
+            clock.substr(pos, next == std::string::npos ? std::string::npos
+                                                       : next - pos);
+        if (item.empty())
+            break;
+        const std::size_t dot = item.find('.');
+        const std::string whole = item.substr(0, dot);
+        if (whole.empty())
+            break;
+        bool all_digits = true;
+        for (char c : whole)
+            if (!std::isdigit((unsigned char)c))
+            {
+                all_digits = false;
+                break;
+            }
+        if (!all_digits)
+            break;
+        double value = (double)std::atoi(whole.c_str());
+        if (dot != std::string::npos)
+        {
+            // Centiseconds/milliseconds: ".5" is 500 ms, ".05" is 50 ms.
+            double scale = 0.1;
+            for (std::size_t i = dot + 1; i < item.size(); ++i)
+            {
+                if (!std::isdigit((unsigned char)item[i]))
+                    break;
+                value += (double)(item[i] - '0') * scale;
+                scale *= 0.1;
+                if (scale < 0.0005)
+                    break;
+            }
+        }
+        parts[count++] = value;
+        if (next == std::string::npos)
+            break;
+        pos = next + 1;
+    }
+    if (count == 0)
+        return 0;
+    double seconds = parts[0];
+    if (count == 2)
+        seconds = parts[0] * 60.0 + parts[1];
+    else if (count == 3)
+        seconds = parts[0] * 3600.0 + parts[1] * 60.0 + parts[2];
+    return (int)std::lround(seconds * 1000.0);
+}
+
 // "[mm:ss.xx] text" lines -> {"version":7,"synced":bool,"source":...,"lines":[...]}.
-std::string lrc_payload(const std::string &lrc, const std::string &source)
+std::string lrc_payload_impl(const std::string &lrc, const std::string &source)
 {
     std::vector<RawLyricLine> lines;
     std::size_t pos = 0;
@@ -2417,14 +2476,12 @@ std::string lrc_payload(const std::string &lrc, const std::string &source)
             if (colon != std::string::npos)
             {
                 int minutes = std::atoi(tag.substr(0, colon).c_str());
-                const std::string rest = tag.substr(colon + 1);
-                const std::size_t dot = rest.find('.');
-                int seconds = std::atoi(rest.substr(0, dot).c_str());
+                const int seconds_ms = lrc_clock_ms(tag.substr(colon + 1));
                 const std::string text = trim(raw.substr(close + 1));
-                if (!text.empty() && (minutes > 0 || seconds > 0))
+                if (!text.empty() && (minutes > 0 || seconds_ms > 0))
                 {
                     RawLyricLine line;
-                    line.start_ms = (minutes * 60 + seconds) * 1000;
+                    line.start_ms = minutes * 60000 + seconds_ms;
                     line.text = text;
                     strip_agent_prefix(line);
                     split_parenthesized_bg(line);
@@ -2992,11 +3049,7 @@ std::vector<RawLyricLine> parse_rich_lrc(const std::string &lrc)
         const std::size_t colon = tag.find(':');
         if (colon == std::string::npos)
             continue;
-        int minutes = std::atoi(tag.substr(0, colon).c_str());
-        const std::string rest = tag.substr(colon + 1);
-        const std::size_t dot = rest.find('.');
-        int seconds = std::atoi(rest.substr(0, dot).c_str());
-        const int start = minutes * 60000 + seconds * 1000;
+        const int start = lrc_clock_ms(tag);
         std::string text = raw.substr(close + 1);
         RawLyricLine line;
         line.start_ms = start;
@@ -3007,22 +3060,13 @@ std::vector<RawLyricLine> parse_rich_lrc(const std::string &lrc)
             if (wc == std::string::npos)
                 break;
             const std::string stag = text.substr(wp + 1, wc - wp - 1);
-            const std::size_t dot2 = stag.find('.');
-            int wm = 0, ws = 0;
             const std::size_t colon2 = stag.find(':');
-            if (colon2 != std::string::npos)
-            {
-                wm = std::atoi(stag.substr(0, colon2).c_str());
-                ws = std::atoi(stag.substr(colon2 + 1, dot2 == std::string::npos
-                                                             ? std::string::npos
-                                                             : dot2 - colon2 - 1)
-                                   .c_str());
-            }
+            const int wstart = colon2 != std::string::npos ? lrc_clock_ms(stag) : 0;
             const std::size_t next = text.find('<', wc + 1);
             std::string word = xml_unescape(text.substr(wc + 1, next == std::string::npos
                                                                      ? std::string::npos
                                                                      : next - wc - 1));
-            line.words.push_back({wm * 60000 + ws * 1000, 0, word});
+            line.words.push_back({wstart, 0, word});
             wp = wc + 1;
             if (next == std::string::npos)
                 break;
@@ -3346,8 +3390,10 @@ std::string translate_payload(const std::string &payload,
             out += ",";
         const RawLyricLine &l = lines[i];
         out += "{\"t\":" + std::to_string(l.start_ms / 1000);
+        out += ",\"t_ms\":" + std::to_string(l.start_ms);
         if (l.end_ms > 0)
-            out += ",\"end\":" + std::to_string(l.end_ms / 1000);
+            out += ",\"end\":" + std::to_string(l.end_ms / 1000) +
+                   ",\"end_ms\":" + std::to_string(l.end_ms);
         out += ",\"text\":\"" + escape(l.text) + "\"";
         if (!l.agent.empty())
             out += ",\"agent\":\"" + escape(l.agent) + "\"";
@@ -3460,8 +3506,10 @@ std::string unison_lyrics(const std::string &video_id, const std::string &title,
             out += ",";
         const RawLyricLine &l = lines[i];
         out += "{\"t\":" + std::to_string(l.start_ms / 1000);
+        out += ",\"t_ms\":" + std::to_string(l.start_ms);
         if (l.end_ms > 0)
-            out += ",\"end\":" + std::to_string(l.end_ms / 1000);
+            out += ",\"end\":" + std::to_string(l.end_ms / 1000) +
+                   ",\"end_ms\":" + std::to_string(l.end_ms);
         out += ",\"text\":\"" + escape(l.text) + "\"";
         if (!l.agent.empty())
             out += ",\"agent\":\"" + escape(l.agent) + "\"";
@@ -3515,8 +3563,10 @@ static std::string serialize_raw_lyrics(const std::vector<RawLyricLine> &lines,
             out += ",";
         const RawLyricLine &l = lines[i];
         out += "{\"t\":" + std::to_string(l.start_ms / 1000);
+        out += ",\"t_ms\":" + std::to_string(l.start_ms);
         if (l.end_ms > 0)
-            out += ",\"end\":" + std::to_string(l.end_ms / 1000);
+            out += ",\"end\":" + std::to_string(l.end_ms / 1000) +
+                   ",\"end_ms\":" + std::to_string(l.end_ms);
         out += ",\"text\":\"" + escape(l.text) + "\"";
         if (!l.agent.empty())
             out += ",\"agent\":\"" + escape(l.agent) + "\"";
@@ -3786,6 +3836,17 @@ static std::string simpmusic_lyrics(const std::string &video_id, const std::stri
 }
 
 } // namespace
+
+// Public pure wrappers for the LRC helpers (declared in browse.h for tests).
+int lrc_time_ms(const std::string &clock)
+{
+    return lrc_clock_ms(clock);
+}
+
+std::string lrc_payload(const std::string &lrc, const std::string &source)
+{
+    return lrc_payload_impl(lrc, source);
+}
 
 bool lyrics(const std::string &video_id, const std::string &target_lang,
             std::string &json, std::string &error)

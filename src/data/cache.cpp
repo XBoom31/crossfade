@@ -97,9 +97,11 @@ void save_lyrics_cache(const std::string &video_id, const Lyrics &lyrics)
         if (i < lyrics.rich.size())
         {
             const RichLyricLine &l = lyrics.rich[i];
-            out << "{\"t\":" << (l.start_ms / 1000);
+            out << "{\"t\":" << (l.start_ms / 1000)
+                << ",\"t_ms\":" << l.start_ms;
             if (l.end_ms > 0)
-                out << ",\"end\":" << (l.end_ms / 1000);
+                out << ",\"end\":" << (l.end_ms / 1000)
+                    << ",\"end_ms\":" << l.end_ms;
             out << ",\"text\":\"" << json_escape(l.text) << "\"";
             if (!l.agent.empty())
                 out << ",\"agent\":\"" << json_escape(l.agent) << "\"";
@@ -158,8 +160,8 @@ void save_lyrics_cache(const std::string &video_id, const Lyrics &lyrics)
         else
         {
             int t = i < lyrics.times.size() ? lyrics.times[i] : 0;
-            out << "{\"t\":" << t << ",\"text\":\"" << json_escape(lyrics.lines[i])
-                << "\"}";
+            out << "{\"t\":" << t << ",\"t_ms\":" << (t * 1000)
+                << ",\"text\":\"" << json_escape(lyrics.lines[i]) << "\"}";
         }
     }
     out << "]}";

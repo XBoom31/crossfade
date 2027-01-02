@@ -2333,7 +2333,7 @@ def _translate_lyrics(result, timeout=None, video_id='', target='en'):
 
 def _synced_from_lrc(source, lrc):
     lines = _parse_lrc(lrc or '')
-    if not lines or not any(l['t'] > 0 for l in lines):
+    if not lines or not any(l.get('t_ms', l['t'] * 1000) > 0 for l in lines):
         return None
     return {'synced': True, 'source': source, 'lines': lines}
 
@@ -2388,13 +2388,14 @@ def _ytm_timed_lyrics(browse_id, timeout=None):
         except (TypeError, ValueError):
             start_ms = 0
         plain_lines.append({'t': 0, 'text': text})
-        synced_lines.append({'t': start_ms // 1000, '_ms': start_ms, 'text': text})
+        synced_lines.append({'t': start_ms // 1000, 't_ms': start_ms, 'text': text})
     if not plain_lines:
         return None
-    if any(l['_ms'] > 0 for l in synced_lines):
-        synced_lines.sort(key=lambda l: l['_ms'])
+    if any(l['t_ms'] > 0 for l in synced_lines):
+        synced_lines.sort(key=lambda l: l['t_ms'])
         return {'synced': True, 'source': source,
-                'lines': [{'t': l['t'], 'text': l['text']} for l in synced_lines]}
+                'lines': [{'t': l['t'], 't_ms': l['t_ms'], 'text': l['text']}
+                          for l in synced_lines]}
     return {'synced': False, 'source': source, 'lines': plain_lines}
 
 
@@ -2535,20 +2536,20 @@ def _lrclib_lookup(artist, track, album, duration_sec, timeout=None):
 
 
 def _parse_lrc(text):
-    """Parse LRC ("[mm:ss.xx] line") into [{'t': <sec int>, 'text': ...}]."""
+    """Parse LRC ("[mm:ss.xx] line") into [{'t': <sec int>, 't_ms': <ms int>, 'text': ...}]."""
     lines = []
     for raw in text.replace('\r\n', '\n').split('\n'):
         m = _LRC_TAG.search(raw)
         if not m:
             continue
         try:
-            t = int(int(m.group(1)) * 60 + float(m.group(2)))
+            t_ms = int(round((int(m.group(1)) * 60 + float(m.group(2))) * 1000))
         except ValueError:
             continue
         lyric = _LRC_TAG.sub('', raw).strip()
         if lyric:
-            lines.append({'t': t, 'text': lyric})
-    lines.sort(key=lambda l: l['t'])
+            lines.append({'t': t_ms // 1000, 't_ms': t_ms, 'text': lyric})
+    lines.sort(key=lambda l: l['t_ms'])
     return lines
 
 

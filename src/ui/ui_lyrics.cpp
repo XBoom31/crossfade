@@ -2800,6 +2800,8 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
             }
 
             float active_center = -1.0f;
+            float active_center_sum = 0.0f;
+            int active_center_count = 0;
             int active = -1;
             bool seek_requested = false;
             double seek_pos = 0.0f;
@@ -2818,6 +2820,23 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                 const LyricsProgressView progress =
                     lyrics_current_progress(state, player, lx);
                 active = progress.line;
+                // Repeated ("alike") verses and simultaneous rows share one
+                // start timestamp. `active_line_binary_search` resolves a
+                // duplicate start to the last duplicate, so expand it back to
+                // the whole group and treat every row in it as active together
+                // instead of skipping the earlier rows (which made the
+                // highlight and the auto-scroll jump over repeated verses).
+                int active_first = active;
+                int active_last = active;
+                if (active >= 0)
+                {
+                    lyrics_clock::line_group_for_index(lx, active, active_first,
+                                                       active_last);
+                    // A group may also contain rows whose start lies in the
+                    // future (an overlapping duet partner). Those stay future
+                    // until the latch actually reaches them.
+                    active_last = std::min(active_last, active);
+                }
                 const double tplay = lyrics_visual_time(state, player) -
                                      state.settings.lyrics_offset;
 
@@ -2922,9 +2941,12 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     const bool finished_wait_line =
                         wait_state.gap_qualifies && wait_state.prev_finished &&
                         wait_state.gap_after == i;
-                    const bool is_active = (i == active) && !finished_wait_line;
+                    const bool in_active_group =
+                        active >= 0 && i >= active_first && i <= active_last &&
+                        !finished_wait_line;
+                    const bool is_active = in_active_group;
                     const bool is_past =
-                        (active >= 0 && i < active) || finished_wait_line;
+                        (active >= 0 && i < active_first) || finished_wait_line;
 
                     ls.handoff.update(line_track_gen, line_seek_epoch,
                                       is_active, is_past, dt);
@@ -3063,10 +3085,26 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     {
                         ImVec4 dim_w = sidebar_future_line_color(0.0f);
                         dim_w.w *= global_a;
+                        // Simultaneous peers (repeated rows sharing a start or
+                        // a duet overlap) get their own word progress so each
+                        // row sweeps on its own line index instead of being
+                        // rendered as already-past by the latched lead line.
+                        LyricsProgressView line_progress = progress;
+                        if (i != active)
+                        {
+                            const lyrics_clock::LyricProgress raw =
+                                raw_word_progress(
+                                    lx.rich[(std::size_t)i].words, tplay, i,
+                                    next_line_start);
+                            line_progress.line = i;
+                            line_progress.word = raw.word;
+                            line_progress.syllable = raw.syllable;
+                            line_progress.fill = raw.fill;
+                        }
                         drew_word_sync = draw_sidebar_word_line(
                             lx.rich[(std::size_t)i].words, lx.lines[i], i,
-                            progress, tplay, col, dim_w, wrap_size, lines_w,
-                            align, line_font_size, line_font_line_h,
+                            line_progress, tplay, col, dim_w, wrap_size,
+                            lines_w, align, line_font_size, line_font_line_h,
                             ui_animations_enabled(), 0, next_line_start, false,
                             1.0f, 1.0f, ImVec4(0.0f, 0.0f, 0.0f, 0.0f),
                             &word_motion);
@@ -3180,8 +3218,14 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
 
                     centre_sum += ls.glow;
                     centre_acc += ls.glow * centre;
-                    if (i == active)
-                        active_center = centre;
+                    if (is_active)
+                    {
+                        // Fallback centre is the centroid of the whole active
+                        // group, so a multi-row repeated verse never snaps the
+                        // target to its last row when the weighted sum is tiny.
+                        active_center_sum += centre;
+                        ++active_center_count;
+                    }
 
                     // Keyboard focus target for this line (Vim navigation).
                     ImGui::PushID(i);
@@ -3196,7 +3240,8 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     }
                     if (line_kb.activated && i < (int)lx.times.size())
                     {
-                        seek_pos = (double)lx.times[i] + (double)state.settings.lyrics_offset;
+                        seek_pos = lyric_line_start_ms_at(lx, i) / 1000.0 +
+                                   (double)state.settings.lyrics_offset;
                         seek_requested = true;
                         g_anim.manual_scroll = false;
                     }
@@ -3215,7 +3260,8 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                             ImVec2(item_rmin.x + ui_px(2.0f), item_rmin.y - ui_px(3.0f)),
                             ImVec2(item_rmax.x - ui_px(2.0f), item_rmax.y + ui_px(3.0f)),
                             ui_overlay_u32(0.055f), ui_px(8.0f));
-                        const int tsec = std::max(0, lx.times[i]);
+                        const int tsec =
+                            std::max(0, lyric_line_start_ms_at(lx, i) / 1000);
                         char ts_buf[16];
                         std::snprintf(ts_buf, sizeof(ts_buf), "%d:%02d", tsec / 60, tsec % 60);
                         const std::string ts(ts_buf);
@@ -3229,7 +3275,8 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                         if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
                         {
-                            seek_pos = (double)lx.times[i] + (double)state.settings.lyrics_offset;
+                            seek_pos = lyric_line_start_ms_at(lx, i) / 1000.0 +
+                                       (double)state.settings.lyrics_offset;
                             seek_requested = true;
                             g_anim.manual_scroll = false;
                         }
@@ -3293,6 +3340,10 @@ void draw_lyrics_panel(AppState &state, MpvPlayer &player, float width, float he
                     }
                 }
             }
+
+            if (active_center_count > 0)
+                active_center =
+                    active_center_sum / (float)active_center_count;
 
             if (lx.synced)
                 ImGui::SetCursorPosY(layout_y);

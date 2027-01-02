@@ -84,11 +84,234 @@ int active_line_binary_search(const std::vector<int> &line_start_ms, int t_ms)
     if (line_start_ms.empty())
         return -1;
     // Largest index with start <= t_ms. Duplicate starts select the last
-    // duplicate, matching monotonic timestamp sanitization.
+    // duplicate, matching monotonic timestamp sanitization. Renderers expand
+    // that index back to its whole simultaneous group via line_group_for_index
+    // so repeated rows sharing a start are never skipped.
     auto it = std::upper_bound(line_start_ms.begin(), line_start_ms.end(), t_ms);
     if (it == line_start_ms.begin())
         return -1;
     return (int)(it - line_start_ms.begin()) - 1;
+}
+
+namespace
+{
+bool group_has_word_timings(const Lyrics &lx, int i)
+{
+    return i >= 0 && i < (int)lx.rich.size() &&
+           !lx.rich[(std::size_t)i].words.empty();
+}
+
+constexpr double kGroupOverlapMinSec = 0.18;
+constexpr double kGroupOverlapMinRatio = 0.12;
+constexpr double kGroupStartEpsilonSec = 0.05;
+} // namespace
+
+double line_start_sec(const Lyrics &lx, int i)
+{
+    if (i < 0 || i >= (int)lx.lines.size())
+        return -1.0;
+    if (i < (int)lx.rich.size() && lx.rich[(std::size_t)i].start_ms > 0)
+        return lx.rich[(std::size_t)i].start_ms / 1000.0;
+    if (i < (int)lx.times.size() && lx.times[(std::size_t)i] >= 0)
+        return (double)lx.times[(std::size_t)i];
+    return -1.0;
+}
+
+double line_end_sec(const Lyrics &lx, int i)
+{
+    if (i < 0 || i >= (int)lx.lines.size())
+        return -1.0;
+    if (i < (int)lx.rich.size() &&
+        lx.rich[(std::size_t)i].end_ms > lx.rich[(std::size_t)i].start_ms)
+        return lx.rich[(std::size_t)i].end_ms / 1000.0;
+    return -1.0;
+}
+
+double line_vocal_guard_sec(const Lyrics &lx, int i)
+{
+    if (group_has_word_timings(lx, i))
+        return 0.0;
+    const double start = line_start_sec(lx, i);
+    if (start < 0.0)
+        return 0.0;
+    double end = line_end_sec(lx, i);
+    if (end <= start && i + 1 < (int)lx.lines.size())
+        end = line_start_sec(lx, i + 1);
+    if (end <= start)
+        end = start + 2.5;
+    return std::clamp((end - start) * 0.12, 0.10, 0.40);
+}
+
+double effective_line_start_sec(const Lyrics &lx, int i)
+{
+    const double start = line_start_sec(lx, i);
+    return start < 0.0 ? start : start + line_vocal_guard_sec(lx, i);
+}
+
+double inferred_line_end_sec(const Lyrics &lx, int i)
+{
+    const double start = line_start_sec(lx, i);
+    if (start < 0.0)
+        return -1.0;
+
+    double end = line_end_sec(lx, i);
+    if (end <= start && i < (int)lx.rich.size() &&
+        !lx.rich[(std::size_t)i].words.empty())
+    {
+        const auto &words = lx.rich[(std::size_t)i].words;
+        end = words.back().end_ms / 1000.0;
+    }
+    if (end <= start)
+    {
+        // Duplicate rows share a start; skip them and use the next genuinely
+        // new line as this row's end.
+        for (int j = i + 1; j < (int)lx.lines.size(); ++j)
+        {
+            const double sj = line_start_sec(lx, j);
+            if (sj > start + kGroupStartEpsilonSec)
+            {
+                end = sj;
+                break;
+            }
+        }
+    }
+    if (end <= start)
+        end = start + 2.5;
+    return end;
+}
+
+std::vector<LineGroupRange> line_groups(const Lyrics &lx)
+{
+    std::vector<LineGroupRange> groups;
+    const int n = (int)lx.lines.size();
+    if (n <= 0)
+        return groups;
+    if (!lx.synced)
+    {
+        // Untimed lyrics have no shared moment: every row stays its own group.
+        for (int i = 0; i < n; ++i)
+            groups.push_back({i, i});
+        return groups;
+    }
+
+    bool have = false;
+    int first = 0;
+    int last = 0;
+    double component_start = 0.0;
+    double component_end = 0.0;
+    auto flush = [&]() {
+        if (!have)
+            return;
+        groups.push_back({first, last});
+        have = false;
+    };
+    for (int i = 0; i < n; ++i)
+    {
+        const double start = line_start_sec(lx, i);
+        const double end = inferred_line_end_sec(lx, i);
+        if (!std::isfinite(start) || !std::isfinite(end) ||
+            start < 0.0 || end <= start)
+        {
+            flush();
+            groups.push_back({i, i});
+            continue;
+        }
+        if (!have)
+        {
+            have = true;
+            first = last = i;
+            component_start = start;
+            component_end = end;
+            continue;
+        }
+        const double overlap = std::min(component_end, end) - start;
+        const double shorter =
+            std::min(component_end - component_start, end - start);
+        const bool same_voice =
+            overlap >= kGroupOverlapMinSec &&
+            overlap >= kGroupOverlapMinRatio * shorter;
+        // Repeated rows at one cue are one visual moment even when their
+        // intervals merely touch (word-timed rows ending exactly at the next
+        // row's start).
+        const bool same_start =
+            start - component_start <= kGroupStartEpsilonSec;
+        if (same_voice || same_start)
+        {
+            last = i;
+            component_end = std::max(component_end, end);
+        }
+        else
+        {
+            flush();
+            have = true;
+            first = last = i;
+            component_start = start;
+            component_end = end;
+        }
+    }
+    flush();
+    return groups;
+}
+
+bool line_group_for_index(const Lyrics &lx, int line, int &first, int &last)
+{
+    first = line;
+    last = line;
+    if (line < 0 || line >= (int)lx.lines.size())
+        return false;
+    for (const LineGroupRange &g : line_groups(lx))
+    {
+        if (line >= g.first && line <= g.last)
+        {
+            first = g.first;
+            last = g.last;
+            return true;
+        }
+    }
+    return true;
+}
+
+std::vector<int> line_group_indices(const Lyrics &lx, int line)
+{
+    std::vector<int> out;
+    int first = line;
+    int last = line;
+    if (!line_group_for_index(lx, line, first, last))
+        return out;
+    out.reserve((std::size_t)std::max(0, last - first + 1));
+    for (int i = first; i <= last; ++i)
+        out.push_back(i);
+    return out;
+}
+
+double effective_line_end_sec(const Lyrics &lx, int i)
+{
+    const double start = line_start_sec(lx, i);
+    if (start < 0.0)
+        return -1.0;
+
+    // Keep the sweep alive through every row in the same singer group. The
+    // next distinct group, not the next timestamp, ends this line.
+    int group_first = i;
+    int group_last = i;
+    line_group_for_index(lx, i, group_first, group_last);
+    double next = -1.0;
+    for (int j = i + 1; j < (int)lx.lines.size(); ++j)
+    {
+        if (j >= group_first && j <= group_last)
+            continue;
+        const double sj = line_start_sec(lx, j);
+        if (sj > start)
+        {
+            next = sj;
+            break;
+        }
+    }
+
+    double end = inferred_line_end_sec(lx, i);
+    if (next > 0.0 && (end <= start || next > end))
+        end = next;
+    return end + line_vocal_guard_sec(lx, i);
 }
 
 UpdateResult advance_epoch(State &state, const std::string &track_id,

@@ -50,6 +50,12 @@ bool word_lyrics(const std::string &video_id, std::string &json, std::string &er
 bool prefetch_urls(const std::vector<std::string> &video_ids, std::string &json,
                    std::string &error);
 
+// Pure LRC helpers exposed for tests. `lrc_time_ms` parses "ss", "mm:ss.xx"
+// (1-3 fractional digits, also "hh:mm:ss.xx") into milliseconds; `lrc_payload`
+// turns LRC text into the lyrics JSON payload including `t_ms`/`end_ms`.
+int lrc_time_ms(const std::string &clock);
+std::string lrc_payload(const std::string &lrc, const std::string &source);
+
 // Official music video for a song: the song's own upload when it is already a
 // video, otherwise the best official match. Produces the Python reply shape
 // (ok, videoId, title, artist, durationSec, matched, self).

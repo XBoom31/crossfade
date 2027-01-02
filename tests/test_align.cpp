@@ -1183,6 +1183,171 @@ int main()
               "line becoming active again clears handoff animation");
     }
 
+    // ---- Simultaneous verse groups (repeated / identical-start rows) ----
+    {
+        auto make_lyrics = []() {
+            Lyrics lx;
+            lx.ok = true;
+            lx.synced = true;
+            return lx;
+        };
+        auto add_line = [](Lyrics &lx, int start_ms, const std::string &text,
+                           int end_ms = 0, bool words = false) {
+            RichLyricLine rl;
+            rl.start_ms = start_ms;
+            rl.end_ms = end_ms;
+            rl.text = text;
+            if (words)
+            {
+                LyricWord w;
+                w.start_ms = start_ms;
+                w.end_ms = end_ms > start_ms ? end_ms : start_ms + 250;
+                w.text = text;
+                rl.words.push_back(w);
+                rl.has_real_end_times = true;
+                rl.is_line_only = false;
+            }
+            else
+            {
+                rl.is_line_only = true;
+            }
+            lx.rich.push_back(std::move(rl));
+            lx.times.push_back(start_ms / 1000);
+            lx.lines.push_back(text);
+        };
+
+        // Sequential distinct starts stay separate groups.
+        {
+            Lyrics lx = make_lyrics();
+            add_line(lx, 1000, "one");
+            add_line(lx, 2000, "two");
+            add_line(lx, 3000, "three");
+            const auto groups = lyrics_clock::line_groups(lx);
+            check(groups.size() == 3 && groups[0].first == 0 &&
+                      groups[0].last == 0 && groups[1].first == 1 &&
+                      groups[1].last == 1 && groups[2].first == 2 &&
+                      groups[2].last == 2,
+                  "distinct starts form singleton groups");
+        }
+
+        // Repeated identical rows sharing a start timestamp are one block.
+        {
+            Lyrics lx = make_lyrics();
+            add_line(lx, 2000, "intro");
+            add_line(lx, 114000, "(Addicted to love)");
+            add_line(lx, 114000, "(Addicted to love)");
+            add_line(lx, 114000, "(Addicted to love)");
+            add_line(lx, 114000, "(Addicted to love)");
+            add_line(lx, 118000, "And I wonder why");
+            const auto groups = lyrics_clock::line_groups(lx);
+            check(groups.size() == 3 && groups[0].first == 0 && groups[0].last == 0 &&
+                      groups[1].first == 1 && groups[1].last == 4 &&
+                      groups[2].first == 5 && groups[2].last == 5,
+                  "repeated rows at one start form one group");
+
+            int first = -1, last = -1;
+            check(lyrics_clock::line_group_for_index(lx, 4, first, last) &&
+                      first == 1 && last == 4,
+                  "last duplicate maps back to the whole repeated block");
+            check(lyrics_clock::line_group_for_index(lx, 1, first, last) &&
+                      first == 1 && last == 4,
+                  "first duplicate maps to the same repeated block");
+            const auto indices = lyrics_clock::line_group_indices(lx, 3);
+            check(indices == std::vector<int>({1, 2, 3, 4}),
+                  "group indices expand the repeated block");
+            check(!lyrics_clock::line_group_for_index(lx, -1, first, last) &&
+                      !lyrics_clock::line_group_for_index(lx, 6, first, last),
+                  "out-of-range group lookup fails cleanly");
+            check(lyrics_clock::line_group_indices(lx, 99).empty(),
+                  "out-of-range group indices are empty");
+
+            // The binary search still selects the last duplicate, and the
+            // group lookup recovers every earlier row instead of skipping it.
+            std::vector<int> starts;
+            for (int i = 0; i < (int)lx.lines.size(); ++i)
+                starts.push_back((int)std::lround(
+                    lyrics_clock::line_start_sec(lx, i) * 1000.0));
+            const int active = lyrics_clock::active_line_binary_search(starts, 114000);
+            check(active == 4, "duplicate start resolves to the last duplicate");
+            int gf = active, gl = active;
+            check(lyrics_clock::line_group_for_index(lx, active, gf, gl) &&
+                      gf == 1 && gl == 4,
+                  "resolved duplicate expands to the full repeated block");
+
+            // The sweep for the block stays alive until the next distinct line.
+            check(near(lyrics_clock::effective_line_end_sec(lx, 1), 118.3, 1e-6),
+                  "repeated block sweeps until the next distinct line");
+            check(lyrics_clock::inferred_line_end_sec(lx, 2) > 114.0 &&
+                      lyrics_clock::inferred_line_end_sec(lx, 2) <= 118.0,
+                  "row end inference skips duplicate starts");
+        }
+
+        // Millisecond line starts stay distinct (no whole-second collapse).
+        {
+            Lyrics lx = make_lyrics();
+            add_line(lx, 59310, "first");
+            add_line(lx, 59738, "second");
+            add_line(lx, 60010, "third");
+            const auto groups = lyrics_clock::line_groups(lx);
+            check(groups.size() == 3,
+                  "sub-second distinct starts are not collapsed into one group");
+            check(near(lyrics_clock::line_start_sec(lx, 0), 59.31, 1e-9) &&
+                      near(lyrics_clock::line_start_sec(lx, 1), 59.738, 1e-9) &&
+                      near(lyrics_clock::line_start_sec(lx, 2), 60.01, 1e-9),
+                  "millisecond line starts survive line_start_sec");
+        }
+
+        // Word-timed simultaneous rows: overlapping intervals group, touching
+        // intervals with a shared start still group.
+        {
+            Lyrics lx = make_lyrics();
+            add_line(lx, 10000, "duet one", 14000, true);
+            add_line(lx, 12000, "duet two", 16000, true);
+            add_line(lx, 20000, "after duet", 22000, true);
+            const auto dg = lyrics_clock::line_groups(lx);
+            check(dg.size() == 2 && dg[0].first == 0 && dg[0].last == 1 &&
+                      dg[1].first == 2 && dg[1].last == 2,
+                  "overlapping duet intervals form one group");
+            check(near(lyrics_clock::effective_line_end_sec(lx, 0), 20.0, 1e-6),
+                  "duet group sweep extends to the next distinct group");
+
+            Lyrics tiny = make_lyrics();
+            add_line(tiny, 5000, "tiny one", 5010, true);
+            add_line(tiny, 5040, "tiny two", 5600, true);
+            check(lyrics_clock::line_groups(tiny).size() == 1,
+                  "touching intervals within the shared-start epsilon group");
+
+            Lyrics split = make_lyrics();
+            add_line(split, 10000, "break one", 12000, true);
+            add_line(split, 12000, "break two", 14000, true);
+            check(lyrics_clock::line_groups(split).size() == 2,
+                  "back-to-back distinct starts stay separate");
+        }
+
+        // End-to-end: duplicate start rows at whole seconds are grouped, and
+        // every row becomes reachable within one seek epoch.
+        {
+            Lyrics lx = make_lyrics();
+            add_line(lx, 16000, "I only call when I'm alone");
+            add_line(lx, 17000, "I only call when I'm alone");
+            add_line(lx, 17000, "I only call when I'm alone");
+            add_line(lx, 23000, "I only call when I'm alone");
+            lyrics_clock::ProgressLatch latch;
+            const lyrics_clock::LyricProgress at17 =
+                latch.update(3, 1, {2, -1, -1, 0.0f});
+            check(at17.line == 2, "latch advances to the duplicate row");
+            int gf = at17.line, gl = at17.line;
+            check(lyrics_clock::line_group_for_index(lx, at17.line, gf, gl) &&
+                      gf == 1 && gl == 2,
+                  "the earlier repeated row is lit with the latched one");
+            const auto at23 = latch.update(3, 1, {3, -1, -1, 0.0f});
+            check(at23.line == 3 &&
+                      lyrics_clock::line_group_for_index(lx, at23.line, gf, gl) &&
+                      gf == 3 && gl == 3,
+                  "the next distinct verse is its own group");
+        }
+    }
+
     if (testutil::failures == 0)
         std::printf("align: all checks passed\n");
     return testutil::failures == 0 ? 0 : 1;

@@ -39,7 +39,9 @@ struct Track
 // definitive "this track has no lyrics" result from the backend (cacheable).
 // Parse a lyrics JSON payload (backend response or disk cache). Exposed for tests.
 // `times` is parallel to `lines` and holds start times in seconds (only
-// meaningful when `synced` is true).
+// meaningful when `synced` is true). Payload lines may carry millisecond
+// `t_ms`/`end_ms` alongside the legacy whole-second `t`/`end`; the millisecond
+// fields win when present (the rich timestamps on `Lyrics` are milliseconds).
 struct LyricSyllable
 {
     int start_ms = 0;
