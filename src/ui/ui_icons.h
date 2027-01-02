@@ -53,6 +53,7 @@ enum class UiIcon
     Plus,
     ChevronDown,
     CloudUp,
+    CloudOff,
     Info
 };
 

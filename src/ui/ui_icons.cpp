@@ -584,6 +584,17 @@ void ui_draw_icon(ImDrawList *dl, UiIcon icon, ImVec2 c, float s, ImU32 col, flo
         stroke_line(dl, c, s, 0.0f, 0.34f, 0.0f, 0.00f, col, t);
         stroke_chevron_at(dl, c, s, 0.0f, -0.02f, 0.0f, 1.0f, 0.11f, col, t);
         break;
+    case UiIcon::CloudOff:
+        // Cloud outline crossed out: synced state turned off.
+        dl->PathClear();
+        dl->PathLineTo(p(c, s, -0.20f, 0.16f));
+        path_arc(dl, c, s, -0.25f, 0.02f, 0.14f, kPi * 0.5f, kPi * 1.48f, 10);
+        path_arc(dl, c, s, -0.04f, -0.09f, 0.22f, 3.278f, 6.08f, 14);
+        path_arc(dl, c, s, 0.22f, 0.01f, 0.15f, 4.42f, kPi * 2.5f, 10);
+        dl->PathLineTo(p(c, s, 0.20f, 0.16f));
+        dl->PathStroke(col, 0, t);
+        stroke_line(dl, c, s, -0.40f, 0.38f, 0.40f, -0.38f, col, t);
+        break;
     case UiIcon::Info:
         dl->AddCircle(c, s * 0.37f, col, 28, t);
         dl->AddCircleFilled(p(c, s, 0.0f, -0.17f), s * 0.055f, col, 12);

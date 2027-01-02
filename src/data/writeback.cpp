@@ -32,6 +32,25 @@ std::atomic<bool> g_wb_enabled{false};
 std::mutex g_playlist_sync_status_mutex;
 std::map<std::string, int> g_playlist_sync_pending;
 
+// In-memory cache of the per-playlist "sync" flag from the meta files. The
+// sidebar reads it for every row each frame, so avoid a file read per playlist.
+std::mutex g_sync_flag_mutex;
+std::map<std::string, bool> g_sync_flag_cache;
+
+void sync_flag_invalidate(const std::string &name)
+{
+    if (name.empty())
+        return;
+    std::lock_guard<std::mutex> lock(g_sync_flag_mutex);
+    g_sync_flag_cache.erase(name);
+}
+
+void sync_flag_clear()
+{
+    std::lock_guard<std::mutex> lock(g_sync_flag_mutex);
+    g_sync_flag_cache.clear();
+}
+
 void playlist_sync_begin(const std::string &name)
 {
     if (name.empty())
@@ -109,22 +128,38 @@ void write_server_id(const std::string &meta_path, const std::string &id)
         out += std::string(",\"sync\":") + (sync ? "true" : "false");
     out += "}\n";
     write_text_file(meta_path, out);
+    sync_flag_clear();
 }
 
 bool meta_sync_enabled(const std::string &name)
 {
     if (name.empty())
         return false;
+    {
+        std::lock_guard<std::mutex> lock(g_sync_flag_mutex);
+        auto it = g_sync_flag_cache.find(name);
+        if (it != g_sync_flag_cache.end())
+            return it->second;
+    }
     const std::string meta = playlist_meta_path(name);
     std::string data;
-    if (!read_text_file(meta, data))
-        return false; // never mirrored: a local playlist is local-only
-    if (data.find("\"sync\"") != std::string::npos)
-        return jsonutil::get_bool(data, "sync", false);
-    // Legacy meta files only carry server_id: those playlists were already
-    // mirrored by the old writeback switch, so keep them syncing.
-    return data.find("\"server_id\"") != std::string::npos &&
-           !read_server_id(meta).empty();
+    bool result = false;
+    if (read_text_file(meta, data))
+    {
+        if (data.find("\"sync\"") != std::string::npos)
+            result = jsonutil::get_bool(data, "sync", false);
+        else
+            // Legacy meta files only carry server_id: those playlists were
+            // already mirrored by the old writeback switch, so keep them
+            // syncing.
+            result = data.find("\"server_id\"") != std::string::npos &&
+                     !jsonutil::get_string(data, "server_id").empty();
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_sync_flag_mutex);
+        g_sync_flag_cache[name] = result;
+    }
+    return result;
 }
 
 void meta_set_sync(const std::string &name, bool enabled)
@@ -138,6 +173,8 @@ void meta_set_sync(const std::string &name, bool enabled)
         out += "\"server_id\":\"" + server_id + "\",";
     out += std::string("\"sync\":") + (enabled ? "true" : "false") + "}\n";
     write_text_file(meta, out);
+    std::lock_guard<std::mutex> lock(g_sync_flag_mutex);
+    g_sync_flag_cache[name] = enabled;
 }
 
 bool notify_backend_failure()
@@ -435,6 +472,8 @@ void wb_rename_playlist(const std::string &old_name, const std::string &new_name
         }
         write_server_id(playlist_meta_path(new_name), server_id);
         std::filesystem::remove(old_meta);
+        sync_flag_invalidate(old_name);
+        sync_flag_invalidate(new_name);
     });
 }
 
@@ -449,5 +488,6 @@ void wb_delete_playlist(const std::string &name)
             notify_backend_failure();
         std::error_code ec;
         std::filesystem::remove(meta, ec);
+        sync_flag_invalidate(name);
     });
 }

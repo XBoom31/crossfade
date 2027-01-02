@@ -509,7 +509,7 @@ void ui_playlist_context_menu(AppState &state, int index, const char *popup_id)
             wb_push_playlist(pl.name, pl.tracks);
         if (playlist_sync_enabled(pl.name))
         {
-            if (ui_menu_row("Stop syncing to YouTube", UiIcon::Close, false, false,
+            if (ui_menu_row("Stop syncing to YouTube", UiIcon::CloudOff, false, false,
                             false))
             {
                 set_playlist_sync(pl.name, false);
@@ -1887,6 +1887,9 @@ void draw_playlists_panel(AppState &state)
             {"pl_sync", sync_label, sync_icon, false, sync_enabled, sync_tip,
              sync_rotation, sync_active},
         };
+        if (sync_on)
+            actions.push_back({"pl_unsync", "Unsync", UiIcon::CloudOff, false, true,
+                               "Stop syncing this playlist to YouTube Music"});
         PlaylistBarResult bar = draw_playlist_bar(actions, "local", sort_mode);
         if (bar.filter_changed || bar.sort_changed)
             ui_scroll_to_top();
@@ -1970,6 +1973,13 @@ void draw_playlists_panel(AppState &state)
             open_playlist_mp3_export(state, pl.name, pl.tracks);
         else if (bar.clicked == 3 && !sync_busy)
             sync_now();
+        else if (bar.clicked == 4 && sync_on)
+        {
+            set_playlist_sync(pl.name, false);
+            ui_notify(UiNotifyType::Info, "Stopped syncing",
+                      pl.name + " stays local from now on.", 4.5f);
+            state.repaint_requested = true;
+        }
 
         // Empty state still needs a way to play once actions re-enable.
         if (entries.empty())

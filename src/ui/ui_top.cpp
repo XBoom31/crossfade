@@ -6,6 +6,7 @@
 #include "ui_icons.h"
 #include "ui_kbd.h"
 #include "ui_layout.h"
+#include "ui_notify.h"
 #include "ui_region_cache.h"
 #include "ui_shell_cache.h"
 #include "ui_theme.h"
@@ -475,10 +476,42 @@ static float sidebar_playlist(AppState &state, Playlist &pl, int index, float si
                                ImGuiButtonFlags_MouseButtonRight);
     const ui_kbd::ItemResult kb = ui_kbd::item(m.radius_sm);
     const bool hovered = ImGui::IsItemHovered() || kb.focused;
-    const bool clicked = ImGui::IsItemClicked() || kb.activated;
+    const bool raw_clicked = ImGui::IsItemClicked() || kb.activated;
+    const bool synced = playlist_sync_enabled(pl.name);
+    const bool show_unsync = synced && factor > 0.5f;
+    const float unsync_size = std::max(18.0f * m.layout_scale, h * 0.66f);
+    const float unsync_gap = 4.0f * m.layout_scale;
+    const ImVec2 unsync_pos(pos.x + w - unsync_size - unsync_gap,
+                            pos.y + (h - unsync_size) * 0.5f);
+    bool unsync_hovered = false;
+    bool unsync_clicked = false;
+    if (show_unsync)
+    {
+        ImGui::SetCursorScreenPos(unsync_pos);
+        ImGui::PushID("unsync");
+        ImGui::InvisibleButton("##unsync_btn", ImVec2(unsync_size, unsync_size));
+        const ui_kbd::ItemResult ub = ui_kbd::item(unsync_size * 0.5f);
+        unsync_hovered = ImGui::IsItemHovered() || ub.focused;
+        unsync_clicked = ImGui::IsItemClicked() || ub.activated;
+        ImGui::PopID();
+        if (unsync_hovered)
+        {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImGui::SetTooltip("Stop syncing to YouTube");
+        }
+    }
+    const bool clicked = raw_clicked && !unsync_hovered && !unsync_clicked;
+    const bool row_hovered = hovered && !unsync_hovered;
     const bool active = state.current_tab == Tab::Playlists &&
                         state.selected_playlist_index == index;
-    if (clicked)
+    if (unsync_clicked)
+    {
+        set_playlist_sync(pl.name, false);
+        ui_notify(UiNotifyType::Info, "Stopped syncing",
+                  pl.name + " stays local from now on.", 4.5f);
+        state.repaint_requested = true;
+    }
+    else if (clicked)
     {
         ui_invalidate_forward(state);
         state.current_tab = Tab::Playlists;
@@ -492,32 +525,46 @@ static float sidebar_playlist(AppState &state, Playlist &pl, int index, float si
         ui_history_navigate_current(state);
         ui_kbd::request_default_focus();
     }
-    if (hovered && factor > 0.5f && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+    if (row_hovered && factor > 0.5f && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
         ImGui::OpenPopup("##sidebar_playlist_ctx");
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const float rounding = std::min(m.radius_sm, h * 0.5f);
     if (active)
         dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h),
                           ui_with_alpha(ui_accent_u32(0.13f), factor), rounding);
-    else if (hovered)
+    else if (row_hovered)
         dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h),
                           ui_with_alpha(ui_overlay_u32(kb.focused ? 0.09f : 0.055f),
                                         factor), rounding);
     dl->PushClipRect(pos, ImVec2(pos.x + w, pos.y + h), true);
     const float fs = 18.0f * m.text_scale;
     const float text_pad_l = m.space_3;
-    const float text_pad_r = m.space_2;
+    const float text_pad_r =
+        show_unsync ? (m.space_2 + unsync_size + unsync_gap) : m.space_2;
     std::string txt =
         ui_ellipsize(g_ui_fonts.medium, 18.0f, pl.name,
                      std::max(1.0f, w - text_pad_l - text_pad_r));
     ImVec2 ts = g_ui_fonts.medium->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt.c_str());
     const ImU32 col = active ? ui_accent_text_u32()
-                             : (hovered ? ui_text_u32() : ui_text_dim_u32());
+                             : (row_hovered ? ui_text_u32() : ui_text_dim_u32());
     dl->AddText(g_ui_fonts.medium, fs,
                 ImVec2(pos.x + text_pad_l, pos.y + (h - ts.y) * 0.5f),
                 ui_with_alpha(col, factor), txt.c_str());
+    if (show_unsync)
+    {
+        const ImVec2 uc(unsync_pos.x + unsync_size * 0.5f,
+                        unsync_pos.y + unsync_size * 0.5f);
+        if (unsync_hovered)
+            dl->AddCircleFilled(uc, unsync_size * 0.5f,
+                                ui_accent_u32(0.16f * factor), 18);
+        ui_draw_icon(dl, UiIcon::CloudOff, uc, unsync_size * 0.58f,
+                     ui_with_alpha(unsync_hovered ? ui_accent_text_u32()
+                                                  : ui_text_muted_u32(),
+                                   factor),
+                     1.55f);
+    }
     dl->PopClipRect();
-    if (ImGui::IsItemHovered())
+    if (row_hovered)
         ImGui::SetTooltip("%s", pl.name.c_str());
     ui_playlist_context_menu(state, index, "##sidebar_playlist_ctx");
     ImGui::PopID();
@@ -904,6 +951,8 @@ void draw_sidebar(AppState &state)
     {
         side_data_sig = side_sig_string(side_data_sig, pl.name);
         side_data_sig = side_sig_mix(side_data_sig, (uint64_t)pl.tracks.size());
+        side_data_sig =
+            side_sig_mix(side_data_sig, playlist_sync_enabled(pl.name) ? 1u : 0u);
     }
     side_data_sig = side_sig_mix(side_data_sig, (uint64_t)state.youtube_playlists.size());
     for (const YouTubePlaylist &yp : state.youtube_playlists)
@@ -1264,8 +1313,6 @@ void draw_sidebar(AppState &state)
             {
                 for (int i = 0; i < (int)state.youtube_playlists.size(); ++i)
                 {
-                    if (i >= 6)
-                        break;
                     ImGui::SetCursorPosY(sidebar_y);
                     const float h =
                         sidebar_youtube_playlist(state, state.youtube_playlists[i], i, t);
@@ -1347,8 +1394,6 @@ void draw_sidebar(AppState &state)
         {
             for (int i = 0; i < (int)state.playlists.size(); ++i)
             {
-                if (i >= 8)
-                    break;
                 ImGui::SetCursorPosY(sidebar_y);
                 const float h = sidebar_playlist(state, state.playlists[i], i, t);
                 if (h > 0.0f)
